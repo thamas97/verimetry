@@ -81,7 +81,9 @@ DENY_THEN_ALLOW = "D:(D;;WP;;;WD)(A;;WP;;;SY)"
 
 
 def test_license_file_is_unmodified_apache_2_0():
-    data = (ROOT / "LICENSE").read_bytes()
+    # Normalize CRLF. A Windows checkout with core.autocrlf can rewrite the
+    # working tree without changing the git blob GitHub's license detector reads.
+    data = (ROOT / "LICENSE").read_bytes().replace(b"\r\n", b"\n")
     assert hashlib.sha256(data).hexdigest() == "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
     text = data.decode("utf-8")
     assert "APPENDIX: How to apply the Apache License to your work." in text
