@@ -34,6 +34,9 @@ def internals_observation(test_id: str, outcome: str = "PASS"):
                     "marker": "VERIMETRY_ETW_MARKER_SYNTH001", "marker_emitted": True,
                     "marker_method": "synthetic", "log_query_status": "ok",
                     "query_truncated": False, "marker_observed": True,
+                    "marker_provenance_ok": True,
+                    "etw_loss_counters_status": "ok",
+                    "etw_events_lost": 0, "etw_log_buffers_lost": 0, "etw_realtime_buffers_lost": 0,
                     "evidence": {"source": "synthetic-fixture", "total_etw_sessions": 24}}
         if outcome == "FAIL":
             return {**base, "etw_query_status": "ok", "etw_query_method": "synthetic",
@@ -53,11 +56,13 @@ def internals_observation(test_id: str, outcome: str = "PASS"):
         if outcome == "PASS":
             return {**base, "device_guard_status": "ok", "lsa_registry_status": "ok",
                     "ci_log_query_status": "ok", "vbs_running": True, "hvci_running": True,
+                    "hvci_wmi_running": True, "hvci_registry_status": "ok", "hvci_registry_enabled": True,
                     "run_as_ppl_enabled": True, "ci_log_enabled": True, "ci_log_readable": True,
                     "evidence": {"source": "synthetic-fixture", "run_as_ppl_value": 1}}
         if outcome == "FAIL":
             return {**base, "device_guard_status": "ok", "lsa_registry_status": "ok",
                     "ci_log_query_status": "ok", "vbs_running": True, "hvci_running": False,
+                    "hvci_wmi_running": False, "hvci_registry_status": "ok", "hvci_registry_enabled": False,
                     "run_as_ppl_enabled": False, "ci_log_enabled": True, "ci_log_readable": True,
                     "evidence": {"source": "synthetic-fixture", "run_as_ppl_value": 0}}
         return {**base, "device_guard_status": "access_denied", "lsa_registry_status": "ok",

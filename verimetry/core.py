@@ -22,19 +22,19 @@ TEST_SPECS = {
     },
     "WIN-ETW-INTEGRITY": {
         "slug": "etw-integrity",
-        "rule_version": "etw-integrity-v1",
+        "rule_version": "etw-integrity-v2",
         "title": "ETW Provider Integrity & User-Mode Visibility",
         "mitre_attack": "T1562.006",
-        "objective": "Verify active user-mode ETW sessions (EventLog-System, DiagTrack-Listener) and benign marker pipeline delivery",
+        "objective": "Verify active user-mode ETW sessions (EventLog-System, DiagTrack-Listener), per-run marker provenance, and readable session loss counters",
         "control_reference": "NIST SP 800-53 Rev.5 AU-9 / AU-12 (illustrative mapping; not a full control assessment)",
         "oscal_controls": ["au-9", "au-12"],
     },
     "WIN-KERNEL-PPL-HVCI": {
         "slug": "kernel-ppl-hvci",
-        "rule_version": "kernel-ppl-hvci-v1",
+        "rule_version": "kernel-ppl-hvci-v2",
         "title": "Kernel Driver Load & PPL / HVCI Audit Readiness",
         "mitre_attack": "T1068 / T1562.001",
-        "objective": "Verify Win32_DeviceGuard VBS/HVCI state, LSA RunAsPPL registry setting, and CodeIntegrity/Operational log readability",
+        "objective": "Verify Win32_DeviceGuard VBS/HVCI state corroborated by the HVCI registry scenario value, LSA RunAsPPL, and CodeIntegrity/Operational log readability",
         "control_reference": "NIST SP 800-53 Rev.5 SI-7 / AU-12 (illustrative mapping; not a full control assessment)",
         "oscal_controls": ["si-7", "au-12"],
     },
@@ -254,19 +254,96 @@ def _decide_etw_integrity(observation):
     marker_obs = observation.get("marker_observed")
     if not isinstance(evlog, bool) or not isinstance(diag, bool) or not isinstance(marker_obs, bool):
         return _res("INCONCLUSIVE", ["CORRELATION_RESULT_MISSING"], "ETW session or marker correlation result missing.")
-    if evlog and diag and marker_obs:
-        return _res("PASS", ["ETW_SESSIONS_AND_MARKER_VERIFIED"], "Active ETW sessions (EventLog-System, DiagTrack-Listener) confirmed and benign marker event observed.")
-    gaps, codes = [], []
-    if not evlog:
-        gaps.append("EventLog-System session inactive")
-        codes.append("ETW_EVENTLOG_SYSTEM_INACTIVE")
-    if not diag:
-        gaps.append("DiagTrack-Listener session inactive")
-        codes.append("ETW_DIAGTRACK_INACTIVE")
-    if not marker_obs:
-        gaps.append("benign marker event not observed in pipeline")
-        codes.append("ETW_MARKER_NOT_OBSERVED")
-    return _res("FAIL", codes, "ETW visibility gaps observed: " + "; ".join(gaps) + ".")
+    if not (evlog and diag and marker_obs):
+        gaps, codes = [], []
+        if not evlog:
+            gaps.append("EventLog-System session inactive")
+            codes.append("ETW_EVENTLOG_SYSTEM_INACTIVE")
+        if not diag:
+            gaps.append("DiagTrack-Listener session inactive")
+            codes.append("ETW_DIAGTRACK_INACTIVE")
+        if not marker_obs:
+            gaps.append("benign marker event not observed in pipeline")
+            codes.append("ETW_MARKER_NOT_OBSERVED")
+        return _res("FAIL", codes, "ETW visibility gaps observed: " + "; ".join(gaps) + ".")
+
+    # Sessions and a marker string are not enough for PASS. Provenance and
+    # loss counters are required. Missing either one is INCONCLUSIVE, never PASS.
+    if observation.get("marker_provenance_ok") is not True:
+        return _res(
+            "INCONCLUSIVE",
+            ["ETW_MARKER_PROVENANCE_UNVERIFIED"],
+            "A marker string was seen, but provider, event id, or record time did not match this run.",
+        )
+    if observation.get("etw_loss_counters_status") != "ok":
+        return _res(
+            "INCONCLUSIVE",
+            ["ETW_LOSS_COUNTERS_UNREADABLE"],
+            "ETW session lost-event or buffer-loss counters could not be read, so the check cannot PASS.",
+        )
+    loss_values = (
+        observation.get("etw_events_lost"),
+        observation.get("etw_log_buffers_lost"),
+        observation.get("etw_realtime_buffers_lost"),
+    )
+    if any(isinstance(value, bool) or not isinstance(value, int) or value < 0 for value in loss_values):
+        return _res(
+            "INCONCLUSIVE",
+            ["ETW_LOSS_COUNTERS_UNREADABLE"],
+            "ETW session loss counters were not integer counts, so the check cannot PASS.",
+        )
+    if any(value > 0 for value in loss_values):
+        return _res(
+            "FAIL",
+            ["ETW_SESSION_LOSS_OBSERVED"],
+            "ETW session lifetime counters report lost events or lost buffers.",
+        )
+    return _res(
+        "PASS",
+        ["ETW_SESSIONS_AND_MARKER_VERIFIED"],
+        "Active ETW sessions confirmed, marker provenance matched this run, and session loss counters were zero.",
+    )
+
+
+def _hvci_corroboration(observation):
+    """Combine the two HVCI sources. Returns (state, early_result).
+
+    state is True when both sources agree HVCI is on, False when both agree
+    it is off, or a (verdict, codes, rationale) early result when the check
+    must not PASS.
+
+    Sources, both required:
+    - WMI ``Win32_DeviceGuard.SecurityServicesRunning`` contains 2
+      (Hypervisor-enforced Code Integrity). The collector records that as
+      ``hvci_wmi_running``.
+      https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-deviceguard
+    - Registry ``...\\DeviceGuard\\Scenarios\\HypervisorEnforcedCodeIntegrity``
+      ``Enabled`` is on. The collector records that as ``hvci_registry_enabled``
+      with ``hvci_registry_status`` of ``ok``.
+      https://learn.microsoft.com/en-us/windows/security/hardware-security/enable-virtualization-based-protection-of-code-integrity
+
+    Agreement on is the only path that can PASS. Agreement off is
+    ``HVCI_NOT_RUNNING`` (applied by the caller with the other gaps).
+    Disagreement is ``HVCI_SOURCE_DISAGREEMENT`` and is not PASS.
+    One missing source, including a legacy observation that only has
+    ``hvci_running``, is ``HVCI_CORROBORATION_UNAVAILABLE`` and is not PASS.
+    """
+    wmi = observation.get("hvci_wmi_running")
+    reg = observation.get("hvci_registry_enabled")
+    reg_status = observation.get("hvci_registry_status")
+    if reg_status != "ok" or not isinstance(wmi, bool) or not isinstance(reg, bool):
+        return None, _res(
+            "INCONCLUSIVE",
+            ["HVCI_CORROBORATION_UNAVAILABLE"],
+            "HVCI was not corroborated by both Win32_DeviceGuard and the HypervisorEnforcedCodeIntegrity registry value.",
+        )
+    if wmi != reg:
+        return None, _res(
+            "FAIL",
+            ["HVCI_SOURCE_DISAGREEMENT"],
+            "Win32_DeviceGuard HVCI running state and the HypervisorEnforcedCodeIntegrity registry value disagree.",
+        )
+    return wmi, None
 
 
 def _decide_kernel_ppl_hvci(observation):
@@ -276,8 +353,10 @@ def _decide_kernel_ppl_hvci(observation):
         return _res("INCONCLUSIVE", ["LSA_REGISTRY_UNREADABLE"], "LSA RunAsPPL registry state could not be read.")
     if observation.get("ci_log_query_status") != "ok":
         return _res("INCONCLUSIVE", ["CODE_INTEGRITY_LOG_UNREADABLE"], "CodeIntegrity/Operational event log could not be inspected.")
+    hvci, early = _hvci_corroboration(observation)
+    if early is not None:
+        return early
     vbs = observation.get("vbs_running")
-    hvci = observation.get("hvci_running")
     ppl = observation.get("run_as_ppl_enabled")
     ci_enabled = observation.get("ci_log_enabled")
     ci_readable = observation.get("ci_log_readable")
@@ -285,7 +364,7 @@ def _decide_kernel_ppl_hvci(observation):
     if any(not isinstance(x, bool) for x in flags):
         return _res("INCONCLUSIVE", ["OBSERVATION_INCOMPLETE"], "Kernel/PPL/HVCI readiness observation incomplete.")
     if all(flags):
-        return _res("PASS", ["KERNEL_VBS_HVCI_PPL_VERIFIED"], "VBS and HVCI are running, LSA RunAsPPL is enabled, and CodeIntegrity/Operational log is enabled and readable.")
+        return _res("PASS", ["KERNEL_VBS_HVCI_PPL_VERIFIED"], "VBS and HVCI are corroborated on, LSA RunAsPPL is enabled, and CodeIntegrity/Operational log is enabled and readable.")
     gaps, codes = [], []
     if not vbs:
         gaps.append("VBS not running")
@@ -395,12 +474,38 @@ def _opt_bool(observation: dict, key: str, default: bool = False) -> tuple[bool,
     return False, False
 
 
+def _status_code(status, mapping: dict[str, str], default: str) -> str:
+    return mapping.get(status, default)
+
+
 def _decide_t1685_001_edr_minifilter(observation):
     """Hardened T1685.001 gate: supports tenant baseline OR dynamic AV/Activity-Monitor altitude band scan (320000-329999 / 360000-389999)."""
-    if observation.get("scm_query_status") != "ok":
-        return _res("INCONCLUSIVE", ["SCM_QUERY_ACCESS_DENIED"], "Service Control Manager (OpenSCManagerW) DACLs could not be queried (ERROR_ACCESS_DENIED or missing SeDebugPrivilege).")
-    if observation.get("fltmc_query_status") != "ok":
-        return _res("INCONCLUSIVE", ["FLTMC_QUERY_ACCESS_DENIED"], "Minifilter altitude enumeration (FilterFindFirst / fltmc) could not be completed (requires elevated Administrator privilege).")
+    if observation.get("collector_status") == "unsupported_platform":
+        return _res("INCONCLUSIVE", ["UNSUPPORTED_PLATFORM"], "T1685.001 collector did not run because the host is not Windows.")
+    scm_status = observation.get("scm_query_status")
+    if scm_status != "ok":
+        code = _status_code(
+            scm_status,
+            {
+                "access_denied": "SCM_QUERY_ACCESS_DENIED",
+                "unsupported_platform": "UNSUPPORTED_PLATFORM",
+                "dacl_unreadable": "SCM_DACL_UNREADABLE",
+            },
+            "SCM_QUERY_FAILED",
+        )
+        return _res("INCONCLUSIVE", [code], "Service Control Manager (OpenSCManagerW) state could not be read completely.")
+    flt_status = observation.get("fltmc_query_status")
+    if flt_status != "ok":
+        code = _status_code(
+            flt_status,
+            {
+                "access_denied": "FLTMC_QUERY_ACCESS_DENIED",
+                "missing_provider": "FLTMC_PROVIDER_MISSING",
+                "unsupported_platform": "UNSUPPORTED_PLATFORM",
+            },
+            "FLTMC_QUERY_FAILED",
+        )
+        return _res("INCONCLUSIVE", [code], "Minifilter altitude enumeration (fltmc filters) could not be completed.")
 
     baseline_raw = observation.get("expected_edr_baseline")
     if baseline_raw is not None and not isinstance(baseline_raw, str):
@@ -418,6 +523,29 @@ def _decide_t1685_001_edr_minifilter(observation):
     if minifilter_reg is None:
         minifilter_reg = observation.get("signed_security_minifilter_in_band")
     dacl_protected = observation.get("tamper_dacl_blocks_unauthorized_stop")
+    dacl_applicable = observation.get("dacl_applicable", True)
+    if not isinstance(dacl_applicable, bool):
+        return _res("INCONCLUSIVE", ["OBSERVATION_INCOMPLETE"], "dacl_applicable must be a boolean when present.")
+    if dacl_applicable is False:
+        # No service DACL object was read. Do not invent a protected or permissive DACL.
+        if not isinstance(service_active, bool) or not isinstance(minifilter_reg, bool):
+            return _res("INCONCLUSIVE", ["OBSERVATION_INCOMPLETE"], "Endpoint service or minifilter tamper-protection observation incomplete.")
+        if service_active and minifilter_reg:
+            return _res(
+                "INCONCLUSIVE",
+                ["SCM_DACL_UNREADABLE"],
+                "An in-band minifilter service was observed, but its SCM DACL could not be evaluated.",
+            )
+        gaps, codes = [], []
+        if not service_active:
+            gaps.append("active EDR/security service not running")
+            codes.append("EDR_SERVICE_NOT_RUNNING")
+        if not minifilter_reg:
+            gaps.append("no expected/signed security minifilter attached in FSFilter AV or Activity Monitor altitude bands")
+            codes.append("EDR_MINIFILTER_MISSING")
+        if not gaps:
+            return _res("INCONCLUSIVE", ["OBSERVATION_INCOMPLETE"], "Endpoint service or minifilter tamper-protection observation incomplete.")
+        return _res("FAIL", codes, "Endpoint security service/driver tamper-resistance gaps observed: " + "; ".join(gaps) + ".")
     flags = (service_active, minifilter_reg, dacl_protected)
     if any(not isinstance(x, bool) for x in flags):
         return _res("INCONCLUSIVE", ["OBSERVATION_INCOMPLETE"], "Endpoint service or minifilter tamper-protection observation incomplete.")
@@ -680,6 +808,8 @@ def _decide_t1685_005_usn_evtx(observation):
 
 def _decide_t1685_006_vbs_vtl1_bcd(observation):
     """Hardened T1685.006 gate: handles non-UEFI/Gen1 VMs as INCONCLUSIVE and only emits BCD_HYPERVISOR_STAGED_OFF when explicitly 'off'."""
+    if observation.get("collector_status") == "unsupported_platform":
+        return _res("INCONCLUSIVE", ["UNSUPPORTED_PLATFORM"], "T1685.006 collector did not run because the host is not Windows.")
     if observation.get("virtualization_environment") == "nested_vm_no_vtx":
         return _res("INCONCLUSIVE", ["NESTED_VM_NO_VTX"], "Running inside a nested VM without exposed hardware virtualization extensions (VT-x/AMD-V).")
     if observation.get("firmware_type") == "BIOS" or observation.get("secure_boot_status") == "not_supported":
@@ -730,6 +860,8 @@ def _decide_t1685_006_vbs_vtl1_bcd(observation):
 
 def _decide_t1685_007_safeboot_bcd(observation):
     """Hardened T1685.007 gate: checks active EDR SafeBoot registrations instead of hardcoding Defender."""
+    if observation.get("collector_status") == "unsupported_platform":
+        return _res("INCONCLUSIVE", ["UNSUPPORTED_PLATFORM"], "T1685.007 collector did not run because the host is not Windows.")
     if observation.get("bcd_query_status") in ("bitlocker_locked", "access_denied", "query_error"):
         return _res("INCONCLUSIVE", ["BCD_STORE_UNREADABLE"], "BitLocker recovery state, locked system hive, or insufficient privileges prevented reading the active BCD {current} store.")
     if observation.get("bcd_query_status") != "ok" or observation.get("safeboot_reg_status") != "ok":

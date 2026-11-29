@@ -220,16 +220,31 @@ def test_mocked_windows_runners_all_five(monkeypatch):
     )
     monkeypatch.setattr(windows, "read_audit_subcategory", lambda guid, label="": ("enabled", f"{label} enabled"))
 
+    loss_zero = (
+        "Logger Name: EventLog-System\n"
+        "Events Lost:             0\n"
+        "Log Buffers Lost:        0\n"
+        "Real Time Buffers Lost:  0\n"
+    )
     responses = iter([
         # Check 1: ETW query, emit marker, read Application log
-        ({"status": "ok", "method": "Get-EtwTraceSession", "total_sessions": 20, "eventlog_system": True, "diagtrack_listener": True}, "ok"),
+        ({
+            "status": "ok",
+            "method": "Get-EtwTraceSession",
+            "total_sessions": 20,
+            "eventlog_system": True,
+            "diagtrack_listener": True,
+            "loss_eventlog_text": loss_zero,
+            "loss_diagtrack_text": loss_zero,
+        }, "ok"),
         ({"emitted": True, "method": "WScript.Shell.LogEvent"}, "ok"),
         ({"status": "ok", "events_scanned": 5, "truncated": False, "match": {"record_id": 101, "event_id": 4, "provider": "WSH"}}, "ok"),
-        # Check 2: Kernel/PPL/HVCI
+        # Check 2: Kernel/PPL/HVCI (WMI plus HVCI registry corroboration)
         ({
             "device_guard": {"status": "ok", "vbs_status": 2, "configured": [1, 2], "running": [1, 2]},
             "lsa": {"status": "ok", "run_as_ppl": 1, "run_as_ppl_boot": 1},
             "code_integrity": {"status": "ok", "enabled": True, "readable": True, "record_count": 42, "events_sampled": 5},
+            "hvci_registry": {"status": "ok", "enabled": 1, "value_present": True},
         }, "ok"),
         # Check 3: XProc handle Security log query
         ({"status": "ok", "events_scanned": 12, "truncated": False, "handle_match": {"record_id": 202, "event_id": 4656}, "proc_match": {"record_id": 201, "event_id": 4688}}, "ok"),
@@ -246,9 +261,17 @@ def test_mocked_windows_runners_all_five(monkeypatch):
             "wmi_activity": {"status": "ok", "enabled": True, "readable": True, "events_scanned": 3, "truncated": False, "record_count": 150},
         }, "ok"),
     ])
-    monkeypatch.setattr(windows, "_run_ps_json", lambda script, timeout=35: next(responses))
+    def _fake_ps(script, timeout=35):
+        payload, status = next(responses)
+        if isinstance(payload, dict) and isinstance(payload.get("match"), dict):
+            from datetime import datetime, timezone
+            payload["match"]["event_time"] = datetime.now(timezone.utc).isoformat()
+            payload["matches"] = [payload["match"]]
+        return payload, status
 
-    results = windows.run_all_internals_checks(window_seconds=1)
+    monkeypatch.setattr(windows, "_run_ps_json", _fake_ps)
+
+    results = windows.run_all_internals_checks(window_seconds=1, selected=list(WINDOWS_INTERNALS_CHECK_IDS))
     assert len(results) == 5
     for slug, test_id, obs in results:
         verdict, rationale = decide(obs, test_id=test_id)

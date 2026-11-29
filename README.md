@@ -1,6 +1,6 @@
 # Verimetry — Evidence Before Assurance
 
-![Tests](https://img.shields.io/badge/tests-69%20passing-10b981?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-pytest-10b981?style=flat-square)
 ![Python](https://img.shields.io/badge/python-3.11%2B-38bdf8?style=flat-square)
 ![Runtime Dependencies](https://img.shields.io/badge/runtime%20deps-1%20(cryptography)-6366f1?style=flat-square)
 ![Drivers](https://img.shields.io/badge/kernel%20drivers-0-10b981?style=flat-square)
@@ -21,7 +21,7 @@ Open [`docs/sandbox.html`](./docs/sandbox.html) (or GitHub Pages) to replay real
 ### Option 2: Verify the Pre-Built DSSE v1 Sample Receipt & Golden Test Vectors Offline
 ```bash
 python3 -m pip install -e ".[dev]"
-pytest -q                                              # 69/69 tests passing (incl. test_vectors/)
+pytest -q                                              # full suite, including test_vectors/
 python3 -m verimetry verify \
   --receipt ./docs/sample-pack/sample-comparison-receipt.json \
   --public ./docs/sample-pack/sample-signer.pub.pem \
@@ -64,13 +64,15 @@ python -m verimetry verify --receipt .\evidence-comparison\comparison-receipt.js
 
 Open [`docs/sample-comparison-report.html`](./docs/sample-comparison-report.html) to inspect the signed **Customer View** and **MSSP Operations View** generated from this exact transition.
 
+The table is the v1.0.0 single-source observation recorded on host `Tha`. It is not a result from the later dual-source HVCI rule or the T1685.001 / T1685.006 / T1685.007 live collectors. Those collectors are UNVERIFIED-ON-LIVE-HOST.
+
 ---
 
 ## Core Architecture: 5 Live Canaries + 7 `T1685` Scenarios
 
 ### 5 Live Windows Internals Canaries (`verimetry assess`)
-1. **`WIN-ETW-INTEGRITY`** (`T1562.006`) — Enumerates active ETW sessions (`EventLog-System`, `DiagTrack-Listener`) and verifies delivery of a benign marker in the `Application` log.
-2. **`WIN-KERNEL-PPL-HVCI`** (`T1068` / `T1562.001`) — Inspects `Win32_DeviceGuard` (VBS/HVCI), `HKLM\...\Control\Lsa\RunAsPPL`, and `CodeIntegrity/Operational` log readability.
+1. **`WIN-ETW-INTEGRITY`** (`T1562.006`) — Enumerates active ETW sessions (`EventLog-System`, `DiagTrack-Listener`), checks a per-run nonce marker for provider, event id, and record time, and reads session loss counters when `logman query -ets` returns them.
+2. **`WIN-KERNEL-PPL-HVCI`** (`T1068` / `T1562.001`) — Inspects `Win32_DeviceGuard` (VBS/HVCI) and corroborates HVCI with `HKLM\...\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity`, plus `HKLM\...\Control\Lsa\RunAsPPL` and `CodeIntegrity/Operational` log readability. One HVCI source, or disagreement between the two, cannot PASS.
 3. **`WIN-XPROC-HANDLE`** (`T1106` / `T1055`) — Opens a strictly read-only `PROCESS_QUERY_LIMITED_INFORMATION (0x1000)` handle via `kernel32.OpenProcess` to a harmless child process and checks Security Event `4656`/`4663`.
 4. **`WIN-LSA-SSP-AUDIT`** (`T1547.005`) — Read-only inspection of `HKLM\...\Control\Lsa` (`Security Packages`, `RunAsPPL`), Registry SACLs (`SeSecurityPrivilege`), and `Audit Registry` policy.
 5. **`WIN-CMDLINE-WMI`** (`T1047`) — Runs `cmd.exe /d /c echo VERIMETRY_CANARY_PING` + read-only WMI query, verifying Event `4688` command-line capture (`ProcessCreationIncludeCmdLine_Enabled`) and `WMI-Activity/Operational` readability.
@@ -92,8 +94,8 @@ Deterministic rules, NIST SP 800-53 OSCAL mappings, dual-persona playbooks, and 
 
 ## Open Roadmap (`good first issue` Contributors Welcome)
 
-- [ ] Wire live `OpenSCManagerW` / `fltmc` collector in `verimetry/windows.py` for `WIN-T1685-001-EDR-MINIFILTER`
+- [ ] Confirm the read-only `OpenSCManagerW` / `fltmc` collector for `WIN-T1685-001-EDR-MINIFILTER` on a real Windows host (code is wired; UNVERIFIED-ON-LIVE-HOST)
 - [ ] Wire live `FSCTL_QUERY_USN_JOURNAL` continuity collector for `WIN-T1685-005-USN-EVTX`
-- [ ] Wire live `bcdedit /enum {current}` VTL 1 & SafeBoot drift collectors for `WIN-T1685-006` & `WIN-T1685-007`
+- [ ] Confirm the read-only `bcdedit /enum {current}` collectors for `WIN-T1685-006` and `WIN-T1685-007` on a real Windows host (code is wired; UNVERIFIED-ON-LIVE-HOST)
 
 License: [Apache-2.0](./LICENSE) ([NOTICE](./NOTICE)) · Security Policy: [SECURITY.md](./SECURITY.md)

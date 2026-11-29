@@ -50,8 +50,9 @@ python -m pip install -e .
 ## 3. Teaching Moments: Reading Verdicts Without Guessing
 
 ### Why Step 1 (Non-Elevated) Shows `INCONCLUSIVE`
-- **`WIN-KERNEL-PPL-HVCI`** can usually read `Win32_DeviceGuard`, `RunAsPPL`, and `CodeIntegrity/Operational` as a standard user, so it often reports a real **`PASS` or `FAIL`**.
-- The remaining 4 checks (**`WIN-ETW-INTEGRITY`**, **`WIN-XPROC-HANDLE`**, **`WIN-LSA-SSP-AUDIT`**, **`WIN-CMDLINE-WMI`**) require Administrator / `SeSecurityPrivilege` to query ETW trace sessions, `advapi32!AuditQuerySystemPolicy`, Security Event Logs, or LSA registry SACLs—so they gate cleanly to **`INCONCLUSIVE`**.
+- **`WIN-KERNEL-PPL-HVCI`** reads `Win32_DeviceGuard` and the HVCI registry value under `DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity`. PASS requires both sources to agree. Whether a standard user can read both, and what a given host returns, is UNVERIFIED-ON-LIVE-HOST for this rule. The v1.0.0 single-WMI result on host `Tha` is a historical observation, not this rule.
+- **`WIN-ETW-INTEGRITY`**, **`WIN-XPROC-HANDLE`**, **`WIN-LSA-SSP-AUDIT`**, and **`WIN-CMDLINE-WMI`** need Administrator / `SeSecurityPrivilege` for ETW sessions, `advapi32!AuditQuerySystemPolicy`, Security Event Logs, or LSA registry SACLs. When that state cannot be read they gate to **`INCONCLUSIVE`**.
+- **`WIN-T1685-001-EDR-MINIFILTER`**, **`WIN-T1685-006-VBS-VTL1-BCD`**, and **`WIN-T1685-007-SAFEBOOT-BCD`** now have read-only collectors on `assess`. Their live results are UNVERIFIED-ON-LIVE-HOST. Unreadable SCM, fltmc, BCD, or registry state is **`INCONCLUSIVE`**.
 - **Lesson:** Most binary tools silently pass green or spam false failures when deprived of visibility. Verimetry refuses to fabricate a verdict when prerequisites cannot be verified.
 
 ### Why Step 2 (Elevated) Still Leaves Some Checks `INCONCLUSIVE`

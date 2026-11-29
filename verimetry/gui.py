@@ -980,7 +980,7 @@ class VerimetryGUI:
     def _build_step1_tab(self) -> None:
         intro = (
             "Step 1 — Zero-Risk Baseline (Standard User): Auto-generates .\\verimetry-key.pem (if absent) "
-            "and runs all 5 read-only/canary checks into .\\evidence. Privilege-gated checks cleanly output "
+            "and runs the read-only checks into .\\evidence (5 internals canaries plus T1685.001, T1685.006, and T1685.007). Privilege-gated checks cleanly output "
             "INCONCLUSIVE instead of fabricating FAILs or crashing."
         )
         ttk.Label(
@@ -1034,7 +1034,7 @@ class VerimetryGUI:
 
     def _build_step2_tab(self) -> None:
         intro = (
-            "Step 2 — Elevated Assess & Delta Compare: Runs all 5 checks as Administrator into "
+            "Step 2 — Elevated Assess & Delta Compare: Runs the same read-only checks as Administrator into "
             ".\\evidence-elevated, cryptographically compares against Step 1 (.\\evidence) into "
             ".\\evidence-comparison, and computes INCONCLUSIVE burn-down and real telemetry gaps."
         )
