@@ -200,7 +200,7 @@ def main(argv=None):
             name,
             help="Synthetic scenarios (classic A/B/C, 5-check internals, or 7-check T1685 preview)"
             if name == "demo"
-            else "Run read-only Windows checks (5 internals canaries plus T1685.001, T1685.006, and T1685.007) + inventory",
+            else "Run read-only Windows checks (5 internals canaries plus WIN-T1685-001, WIN-T1685-006, and WIN-T1685-007) + inventory",
         )
         p.add_argument("--out", default="./verimetry-output")
         p.add_argument("--key", help="Existing Ed25519 PEM signer key; otherwise generated in --out")

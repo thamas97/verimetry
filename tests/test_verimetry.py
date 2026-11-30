@@ -579,11 +579,11 @@ def test_compare_rejects_tampered_receipt_or_untrusted_public_key(tmp_path):
 def test_mitre_attack_links_across_all_three_reports(tmp_path):
     from verimetry.report import mitre_url, render_mitre_badges
 
-    assert mitre_url("T1562.006") == "https://attack.mitre.org/techniques/T1562/006/"
-    assert mitre_url("T1068") == "https://attack.mitre.org/techniques/T1068/"
-    badges_html = render_mitre_badges("T1068 / T1562.001")
-    assert 'href="https://attack.mitre.org/techniques/T1068/"' in badges_html
-    assert 'href="https://attack.mitre.org/techniques/T1562/001/"' in badges_html
+    assert mitre_url("T1685") == "https://attack.mitre.org/techniques/T1685/"
+    assert mitre_url("T1686.003") == "https://attack.mitre.org/techniques/T1686/003/"
+    badges_html = render_mitre_badges("T1106 / T1055")
+    assert 'href="https://attack.mitre.org/techniques/T1106/"' in badges_html
+    assert 'href="https://attack.mitre.org/techniques/T1055/"' in badges_html
     assert 'target="_blank" rel="noopener noreferrer"' in badges_html
 
     # 1. report.html (via demo --suite internals)
@@ -591,13 +591,13 @@ def test_mitre_attack_links_across_all_three_reports(tmp_path):
     cli.main(["demo", "--suite", "internals", "--out", str(demo_dir)])
     report_html = (demo_dir / "report.html").read_text(encoding="utf-8")
     for expected_url in (
-        "https://attack.mitre.org/techniques/T1562/006/",
-        "https://attack.mitre.org/techniques/T1068/",
-        "https://attack.mitre.org/techniques/T1562/001/",
+        "https://attack.mitre.org/techniques/T1685/",
+        "https://attack.mitre.org/techniques/T1553/006/",
         "https://attack.mitre.org/techniques/T1106/",
         "https://attack.mitre.org/techniques/T1055/",
         "https://attack.mitre.org/techniques/T1547/005/",
         "https://attack.mitre.org/techniques/T1047/",
+        "https://attack.mitre.org/techniques/T1685/001/",
     ):
         assert f'href="{expected_url}"' in report_html
         assert 'target="_blank" rel="noopener noreferrer"' in report_html
@@ -608,11 +608,10 @@ def test_mitre_attack_links_across_all_three_reports(tmp_path):
     inv_html = inv_path.read_text(encoding="utf-8")
     for expected_url in (
         "https://attack.mitre.org/techniques/T1082/",
-        "https://attack.mitre.org/techniques/T1562/001/",
-        "https://attack.mitre.org/techniques/T1562/004/",
+        "https://attack.mitre.org/techniques/T1685/",
+        "https://attack.mitre.org/techniques/T1686/003/",
         "https://attack.mitre.org/techniques/T1068/",
-        "https://attack.mitre.org/techniques/T1059/",
-        "https://attack.mitre.org/techniques/T1047/",
+        "https://attack.mitre.org/techniques/T1685/001/",
     ):
         assert f'href="{expected_url}"' in inv_html
 
@@ -625,13 +624,13 @@ def test_mitre_attack_links_across_all_three_reports(tmp_path):
     cli.main(["compare", "--before", str(before_dir), "--after", str(after_dir), "--out", str(cmp_dir)])
     cmp_html = (cmp_dir / "comparison-report.html").read_text(encoding="utf-8")
     for expected_url in (
-        "https://attack.mitre.org/techniques/T1562/006/",
-        "https://attack.mitre.org/techniques/T1068/",
-        "https://attack.mitre.org/techniques/T1562/001/",
+        "https://attack.mitre.org/techniques/T1685/",
+        "https://attack.mitre.org/techniques/T1553/006/",
         "https://attack.mitre.org/techniques/T1106/",
         "https://attack.mitre.org/techniques/T1055/",
         "https://attack.mitre.org/techniques/T1547/005/",
         "https://attack.mitre.org/techniques/T1047/",
+        "https://attack.mitre.org/techniques/T1685/001/",
     ):
         assert f'href="{expected_url}"' in cmp_html
 
@@ -714,10 +713,18 @@ def test_cli_demo_t1685_suite_and_compare(tmp_path):
     cli.main(["demo", "--suite", "t1685", "--out", str(out_dir)])
     pub = out_dir / "signer.pub.pem"
     rep_html = (out_dir / "report.html").read_text(encoding="utf-8")
-    assert "https://attack.mitre.org/techniques/T1685/001/" in rep_html
+    assert 'href="https://attack.mitre.org/techniques/T1685/"' in rep_html
+    assert "https://attack.mitre.org/techniques/T1685/001/" not in rep_html
     assert "https://attack.mitre.org/techniques/T1685/002/" in rep_html
-    assert "https://attack.mitre.org/techniques/T1685/006/" in rep_html
-    assert "https://attack.mitre.org/techniques/T1685/007/" in rep_html
+    assert "https://attack.mitre.org/techniques/T1686/003/" in rep_html
+    assert "https://attack.mitre.org/techniques/T1685/005/" in rep_html
+    assert "https://attack.mitre.org/techniques/T1070/" in rep_html
+    assert "https://attack.mitre.org/techniques/T1689/" in rep_html
+    assert "https://attack.mitre.org/techniques/T1688/" in rep_html
+    assert "https://attack.mitre.org/techniques/T1685/003/" not in rep_html
+    assert "https://attack.mitre.org/techniques/T1685/004/" not in rep_html
+    assert "https://attack.mitre.org/techniques/T1685/006/" not in rep_html
+    assert "https://attack.mitre.org/techniques/T1685/007/" not in rep_html
 
     oscal = json.loads((out_dir / "oscal-draft.json").read_text(encoding="utf-8"))
     assert len(oscal["assessment-results"]["results"][0]["observations"]) == 7

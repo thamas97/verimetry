@@ -164,11 +164,11 @@
 
   <script>
     const CHECK_META = {
-      "WIN-ETW-INTEGRITY": { title: "ETW Provider Integrity & User-Mode Visibility", mitre: ["T1562.006"], cmd: "sc.exe config DiagTrack start= auto && sc.exe start DiagTrack && logman query -ets" },
-      "WIN-KERNEL-PPL-HVCI": { title: "Kernel Driver Load & PPL / HVCI Audit Readiness", mitre: ["T1068", "T1562.001"], cmd: "Get-CimInstance -ClassName Win32_DeviceGuard -Namespace root\\Microsoft\\Windows\\DeviceGuard" },
+      "WIN-ETW-INTEGRITY": { title: "ETW Provider Integrity & User-Mode Visibility", mitre: ["T1685"], cmd: "sc.exe config DiagTrack start= auto && sc.exe start DiagTrack && logman query -ets" },
+      "WIN-KERNEL-PPL-HVCI": { title: "Kernel Driver Load & PPL / HVCI Audit Readiness", mitre: ["T1553.006"], cmd: "Get-CimInstance -ClassName Win32_DeviceGuard -Namespace root\\Microsoft\\Windows\\DeviceGuard" },
       "WIN-XPROC-HANDLE": { title: "Cross-Process Memory / Thread Telemetry Coverage", mitre: ["T1106", "T1055"], cmd: "auditpol /set /subcategory:\"{0cce921f-69ae-11d9-bed3-505054503030}\" /success:enable /failure:enable" },
       "WIN-LSA-SSP-AUDIT": { title: "LSA SSP Registry Audit Policy & SACL", mitre: ["T1547.005"], cmd: "auditpol /set /subcategory:\"{0cce921e-69ae-11d9-bed3-505054503030}\" /success:enable /failure:enable" },
-      "WIN-CMDLINE-WMI": { title: "Process Creation Event 4688 CmdLine & WMI-Activity", mitre: ["T1047"], cmd: "auditpol /set /subcategory:\"{0cce922b-69ae-11d9-bed3-505054503030}\" /success:enable && reg add \"HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\Audit\" /v ProcessCreationIncludeCmdLine_Enabled /t REG_DWORD /d 1 /f" }
+      "WIN-CMDLINE-WMI": { title: "Process Creation Event 4688 CmdLine & WMI-Activity", mitre: ["T1047", "T1685.001"], cmd: "auditpol /set /subcategory:\"{0cce922b-69ae-11d9-bed3-505054503030}\" /success:enable && reg add \"HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\Audit\" /v ProcessCreationIncludeCmdLine_Enabled /t REG_DWORD /d 1 /f" }
     };
     const SCENARIOS = {
       before: {

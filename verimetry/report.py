@@ -599,14 +599,20 @@ def _normalize_persona(persona: str | None) -> str:
     return p
 
 
+def _inventory_mitre(section: str) -> str:
+    from .attack import INVENTORY_ATTACK
+
+    return " / ".join(INVENTORY_ATTACK[section]["attack_ids"])
+
+
 def mitre_url(tech_id: str) -> str:
-    """Convert a MITRE ATT&CK technique ID (e.g. T1562.006) into its official attack.mitre.org URL."""
+    """Convert a MITRE ATT&CK technique ID (e.g. T1685.001) into its official attack.mitre.org URL."""
     clean_id = tech_id.strip().upper().replace(".", "/")
     return f"https://attack.mitre.org/techniques/{clean_id}/"
 
 
 def render_mitre_badges(mitre_value: str | None, include_prefix: bool = True) -> str:
-    """Render one or more MITRE technique IDs (e.g. 'T1068 / T1562.001') as clickable external-link badges."""
+    """Render one or more MITRE technique IDs (e.g. 'T1106 / T1055') as clickable external-link badges."""
     if not mitre_value:
         return ""
     raw = str(mitre_value).strip()
@@ -1157,14 +1163,14 @@ def build_inventory_report(inventory, output, persona="both"):
             'os', 'Your Windows version', True,
             f"This machine reports <b>{clean(osdata.get('Caption'))}</b>, build <b>{clean(osdata.get('BuildNumber'))}</b>.",
             'This identifies the installed operating system; it is not a security rating.',
-            'T1082', 'Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber',
+            _inventory_mitre('os'), 'Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber',
         )
     else:
         add_section(
             'os', 'Your Windows version', False,
             'We could not read the operating system details.',
             'No conclusion about Windows security can be made from this missing information.',
-            'T1082', 'Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber',
+            _inventory_mitre('os'), 'Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber',
         )
 
     defender = read('defender')
@@ -1179,14 +1185,14 @@ def build_inventory_report(inventory, output, persona="both"):
             'defender', 'Microsoft Defender', True,
             f"Windows reports antivirus as <b>{av_word}</b> and real-time protection as <b>{rt_word}</b>.",
             'Reported configuration is not proof that Defender detects every threat.',
-            'T1562.001', 'Get-MpComputerStatus | Select-Object AntivirusEnabled,RealTimeProtectionEnabled,IoavProtectionEnabled',
+            _inventory_mitre('defender'), 'Get-MpComputerStatus | Select-Object AntivirusEnabled,RealTimeProtectionEnabled,IoavProtectionEnabled',
         )
     else:
         add_section(
             'defender', 'Microsoft Defender', False,
             'Defender status was not accessible or was not reported.',
             'This does not mean Defender is turned off.',
-            'T1562.001', 'Get-MpComputerStatus | Select-Object AntivirusEnabled,RealTimeProtectionEnabled,IoavProtectionEnabled',
+            _inventory_mitre('defender'), 'Get-MpComputerStatus | Select-Object AntivirusEnabled,RealTimeProtectionEnabled,IoavProtectionEnabled',
         )
 
     fw = read('firewall')
@@ -1203,14 +1209,14 @@ def build_inventory_report(inventory, output, persona="both"):
             'firewall', 'Windows Firewall', True,
             'Windows reports these firewall profile settings: ' + ('; '.join(profiles) or 'No profile details') + '.',
             'These are configuration readings, not proof that every network connection is protected.',
-            'T1562.004', 'Get-NetFirewallProfile | Select-Object Name,Enabled,DefaultInboundAction',
+            _inventory_mitre('firewall'), 'Get-NetFirewallProfile | Select-Object Name,Enabled,DefaultInboundAction',
         )
     else:
         add_section(
             'firewall', 'Windows Firewall', False,
             'The firewall profile settings could not be read.',
             'Do not interpret missing data as firewall failure.',
-            'T1562.004', 'Get-NetFirewallProfile | Select-Object Name,Enabled,DefaultInboundAction',
+            _inventory_mitre('firewall'), 'Get-NetFirewallProfile | Select-Object Name,Enabled,DefaultInboundAction',
         )
 
     fixes = read('hotfixes')
@@ -1221,14 +1227,14 @@ def build_inventory_report(inventory, output, persona="both"):
             'hotfixes', 'Recorded Windows updates', True,
             f'The collector returned <b>{len(fixes)}</b> recent hotfix record(s).',
             'This is not a full vulnerability or missing-patch scan.',
-            'T1068', 'Get-HotFix | Sort-Object InstalledOn -Descending | Select-Object -First 10',
+            _inventory_mitre('hotfixes'), 'Get-HotFix | Sort-Object InstalledOn -Descending | Select-Object -First 10',
         )
     else:
         add_section(
             'hotfixes', 'Recorded Windows updates', False,
             'Recent hotfix records could not be retrieved.',
             'No patch-compliance conclusion is available.',
-            'T1068', 'Get-HotFix | Sort-Object InstalledOn -Descending | Select-Object -First 10',
+            _inventory_mitre('hotfixes'), 'Get-HotFix | Sort-Object InstalledOn -Descending | Select-Object -First 10',
         )
 
     audit = read('audit_process_creation')
@@ -1237,14 +1243,14 @@ def build_inventory_report(inventory, output, persona="both"):
             'audit_process_creation', 'Process-creation auditing', True,
             'Windows returned the process-creation audit policy configuration.',
             'Open the Technical evidence tab to see the exact policy output. A live canary assessment is needed to test whether a process event can actually be observed.',
-            'T1059 / T1047', 'auditpol /get /subcategory:"{0cce922b-69ae-11d9-bed3-505054503030}" /r',
+            _inventory_mitre('audit_process_creation'), 'auditpol /get /subcategory:"{0cce922b-69ae-11d9-bed3-505054503030}" /r',
         )
     else:
         add_section(
             'audit_process_creation', 'Process-creation auditing', False,
             'The process-creation audit policy was not accessible.',
             'A missing policy reading does not prove that audit events are absent.',
-            'T1059 / T1047', 'auditpol /get /subcategory:"{0cce922b-69ae-11d9-bed3-505054503030}" /r',
+            _inventory_mitre('audit_process_creation'), 'auditpol /get /subcategory:"{0cce922b-69ae-11d9-bed3-505054503030}" /r',
         )
 
     status = clean(inventory.get('status', 'unknown'))

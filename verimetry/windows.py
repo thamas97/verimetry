@@ -298,7 +298,7 @@ try {
 
 
 def run_etw_integrity(window_seconds=4):
-    """Check 1 (MITRE T1562.006): ETW provider integrity & user-mode EventLog marker pipeline."""
+    """Check 1 (ATT&CK v20 T1685): ETW provider integrity and user-mode marker pipeline."""
     _require_windows()
     _validate_window(window_seconds)
     # 128-bit per-run nonce. The short prefix stays so log searches remain obvious.
@@ -532,7 +532,7 @@ try {
 
 
 def run_kernel_ppl_hvci():
-    """Check 2 (MITRE T1068 / T1562.001): Win32_DeviceGuard VBS/HVCI, LSA RunAsPPL, and CodeIntegrity/Operational log."""
+    """Check 2 (ATT&CK v20 T1553.006, partial): Win32_DeviceGuard VBS/HVCI, LSA RunAsPPL, and CodeIntegrity/Operational log."""
     _require_windows()
     collected = datetime.now(timezone.utc).isoformat()
     script = r'''
@@ -1071,7 +1071,8 @@ def run_all_internals_checks(window_seconds=4, selected=None):
     """Run the read-only Windows checks (or a selected subset) and return (slug, test_id, observation).
 
     The original five internals checks require Windows and raise otherwise.
-    T1685.001, T1685.006, and T1685.007 are included on Windows assess runs.
+    WIN-T1685-001, WIN-T1685-006, and WIN-T1685-007 are included on Windows assess runs.
+    Those check ids are stable aliases; their ATT&CK v20 attack_id values are not the embedded numbers.
     Their collectors return INCONCLUSIVE observations when state is unreadable.
     """
     _require_windows()

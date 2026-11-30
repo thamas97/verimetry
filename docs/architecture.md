@@ -49,22 +49,25 @@ All audit policy checks query **`advapi32!AuditQuerySystemPolicy`** (with `Audit
 
 | Check ID | MITRE ATT&CK | Native Windows Primitives | OSCAL Controls |
 | :--- | :--- | :--- | :--- |
-| `WIN-ETW-INTEGRITY` | `T1562.006` | `Get-EtwTraceSession` / `logman query -ets`, per-run nonce marker, `Get-WinEvent` provenance | `au-9`, `au-12` |
-| `WIN-KERNEL-PPL-HVCI` | `T1068` / `T1562.001` | `Win32_DeviceGuard` plus `HypervisorEnforcedCodeIntegrity\Enabled`, `HKLM\...\Lsa\RunAsPPL`, `CodeIntegrity/Operational` | `si-7`, `au-12` |
+| `WIN-ETW-INTEGRITY` | `T1685` (partial; no ETW subtechnique) | `Get-EtwTraceSession` / `logman query -ets`, per-run nonce marker, `Get-WinEvent` provenance | `au-9`, `au-12` |
+| `WIN-KERNEL-PPL-HVCI` | `T1553.006` (partial; RunAsPPL has no technique) | `Win32_DeviceGuard` plus `HypervisorEnforcedCodeIntegrity\Enabled`, `HKLM\...\Lsa\RunAsPPL`, `CodeIntegrity/Operational` | `si-7`, `au-12` |
 | `WIN-XPROC-HANDLE` | `T1106` / `T1055` | `kernel32.OpenProcess(0x1000)`, `advapi32!AuditQuerySystemPolicy`, Security Event `4656`/`4663`/`4688` | `au-12`, `si-4` |
 | `WIN-LSA-SSP-AUDIT` | `T1547.005` | `HKLM\...\Control\Lsa`, `Get-Acl -Audit` (`SeSecurityPrivilege`), `advapi32!AuditQuerySystemPolicy` | `au-2`, `ac-6` |
 | `WIN-CMDLINE-WMI` | `T1047` | `cmd.exe /d /c echo VERIMETRY_CANARY_PING`, `ProcessCreationIncludeCmdLine_Enabled`, Event `4688`, `WMI-Activity/Operational` | `au-12`, `au-3` |
 
-### 7 Hardened `T1685` (Disable or Modify Tools) Enterprise Scenarios (`demo --suite t1685`, rule `-v2`)
-| Check ID | MITRE ATT&CK | Enterprise Fleet Hardening (`v1.0.0`) | OSCAL Controls |
-| :--- | :--- | :--- | :--- |
-| `WIN-T1685-001-EDR-MINIFILTER` | `T1685.001` / `T1562.001` | Dynamic Microsoft FSFilter Anti-Virus (`320000–329999`) & Activity Monitor (`360000–389999`) scan + optional tenant baseline (`UNSPECIFIED_EDR_BASELINE`) instead of hardcoding `WinDefend`. | `si-7`, `au-9`, `ac-6` |
-| `WIN-T1685-002-CLOUD-LOG` | `T1685.002` / `T1562.008` | Unconfigured forwarders gate to `INCONCLUSIVE` (`CLOUD_FORWARDER_NOT_CONFIGURED`); async ingestion windows gate to `INCONCLUSIVE` (`ASYNC_INGESTION_PENDING`). | `au-4`, `au-6`, `au-9`, `si-4` |
-| `WIN-T1685-003-ETW-SYSCALL` | `T1685.003` / `T1562.006` | 3-way `ntdll!NtTraceEvent` stub classification (`clean`, `signed_inline_hook`, `blinded_ret`, `unbacked_or_unsigned_hook`, `signed_hook_unverifiable`); Authenticode-signed EDR hooks pass when live canary arrives (`ETW_STUB_SIGNED_HOOK_OBSERVED`). | `au-9`, `au-12`, `si-7` |
-| `WIN-T1685-004-FIREWALL-WFP` | `T1685.004` / `T1562.004` | Hard `FAIL` only on unauthorized WFP telemetry drops or collector TLS failure; disabled Windows Firewall / missing `pfirewall.log` gates to `INCONCLUSIVE` (`THIRD_PARTY_FIREWALL_POSSIBLE`) unless mandated. | `sc-7`, `au-12`, `si-4` |
-| `WIN-T1685-005-USN-EVTX` | `T1685.005` / `T1070.001` | Tolerates healthy circular `.evtx` rollover, windows `1102`/`104` checks, and gates `UsnJournalID` delta changes without deletion indicators to `INCONCLUSIVE` (`USN_JOURNAL_RECREATED`). | `au-9`, `au-11`, `si-12` |
-| `WIN-T1685-006-VBS-VTL1-BCD` | `T1685.006` / `T1562.001` | Legacy BIOS / Gen1 Cloud VMs gate to `INCONCLUSIVE` (`FIRMWARE_NOT_UEFI`); omitted `hypervisorlaunchtype` while `VTL 1` is active passes (`BCD_HYPERVISOR_OS_DEFAULT`); explicit `off` fails. | `si-7`, `cm-6`, `sc-39` |
-| `WIN-T1685-007-SAFEBOOT-BCD` | `T1685.007` / `T1562.009` | Evaluates `active_edr_safeboot_keys_intact` dynamically for third-party EDRs alongside SafeBoot BCD integrity. | `cm-7`, `si-7`, `ac-3` |
+### 7 defense-impairment checks (`demo --suite t1685`, stable check ids, ATT&CK v20)
+
+Check ids are not renamed. Where the id embeds a technique number that v20 reused for something else, `attack_alias` records that number and `attack_id` is the current technique. The table is `verimetry/attack.py` (`ATTACK_VERSION = "v20"`, STIX collection 20.1).
+
+| Check ID | ATT&CK v20 | Alias embedded in the check id | What the check measures | OSCAL Controls |
+| :--- | :--- | :--- | :--- | :--- |
+| `WIN-T1685-001-EDR-MINIFILTER` | `T1685` (partial) | `T1685.001` is Windows Event Log, not this check | In-band minifilter altitude and service DACL. No minifilter subtechnique. | `si-7`, `au-9`, `ac-6` |
+| `WIN-T1685-002-CLOUD-LOG` | `T1685.002` (partial) | none | Cloud log sink, bypass, and validation flags. v20 platforms are cloud control planes, not a Windows forwarder. | `au-4`, `au-6`, `au-9`, `si-4` |
+| `WIN-T1685-003-ETW-SYSCALL` | `T1685` (partial) | `T1685.003` is Modify or Spoof Tool UI | `ntdll!NtTraceEvent` classification and autologgers. No ETW subtechnique. | `au-9`, `au-12`, `si-7` |
+| `WIN-T1685-004-FIREWALL-WFP` | `T1686.003` | `T1685.004` is Linux audit log | Windows Firewall profiles and WFP filters. | `sc-7`, `au-12`, `si-4` |
+| `WIN-T1685-005-USN-EVTX` | `T1685.005` / `T1070` (partial) | none for the event-log half | Event 1102/104 and `.evtx` continuity are `T1685.005`. USN journal deletion has no subtechnique. | `au-9`, `au-11`, `si-12` |
+| `WIN-T1685-006-VBS-VTL1-BCD` | `T1689` (partial) | `T1685.006` is Linux/Mac log clearing | Secure Boot is the part `T1689` names. `hypervisorlaunchtype` / VTL 1 has no v20 technique. | `si-7`, `cm-6`, `sc-39` |
+| `WIN-T1685-007-SAFEBOOT-BCD` | `T1688` | `T1685.007` is Impair Autonomous Defenses | Staged BCD safeboot value and SafeBoot service keys. | `cm-7`, `si-7`, `ac-3` |
 
 ## 5. Live collector rules added after v1.0.0
 
@@ -88,7 +91,7 @@ PASS for the HVCI portion requires both of the following to say HVCI is on:
 
 Both off is FAIL `HVCI_NOT_RUNNING`. The two sources disagreeing is FAIL `HVCI_SOURCE_DISAGREEMENT` and is not PASS. Either source unreadable, or a legacy observation that only has `hvci_running`, is INCONCLUSIVE `HVCI_CORROBORATION_UNAVAILABLE` and is not PASS.
 
-### T1685.001, T1685.006, and T1685.007 live collectors
+### WIN-T1685-001, WIN-T1685-006, and WIN-T1685-007 live collectors
 
 `verimetry assess` runs these three collectors in addition to the five internals checks. `demo --suite t1685` is still synthetic and still sets `"simulated": true`.
 
