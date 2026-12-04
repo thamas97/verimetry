@@ -178,6 +178,7 @@ def test_windows_checks_require_windows(monkeypatch):
 
 
 def test_read_audit_subcategory_parses_numeric_and_inclusion_and_denied(monkeypatch):
+    monkeypatch.setattr(windows, "_query_audit_subcategory_win32", lambda guid, label="": None)
     csv_numeric = (
         "\nMachine Name,Policy Target,Subcategory,Subcategory GUID,Inclusion Setting,Exclusion Setting,Setting Value\n"
         "HOST,System,Process Creation,{0cce922b-69ae-11d9-bed3-505054503030},Success,,1\n"

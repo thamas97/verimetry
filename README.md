@@ -33,12 +33,22 @@ Building a Go, Rust, or TypeScript verifier? See the 8 golden pass/fail DSSE con
 
 ## 2-Minute Live Windows Test (Non-Elevated → Elevated Delta)
 
-Run inside a disposable test VM or a Windows 10/11 / Server host you are authorized to assess (after one-time setup: `py -3 -m venv .venv; .\.venv\Scripts\Activate.ps1; python -m pip install -e .`):
+Run inside a disposable test VM or a Windows 10/11 / Server host you are authorized to assess. Use **`main`** (the GUI is not in the `v1.0.0` tag):
 
-- **Step 1 (Standard user, zero risk):** Generate a local Ed25519 keypair (`keygen --private`) and run `verimetry assess` non-elevated to verify privilege-gated checks cleanly output `INCONCLUSIVE` instead of fabricating `FAIL`s or crashing.
-- **Step 2 (Elevated on a test VM or lab host):** Run `verimetry assess` as Administrator, then run `verimetry compare` against Step 1 (and `verimetry verify`) to watch `INCONCLUSIVE` burn down and real host telemetry gaps surface—backed by an offline-verifiable DSSE v1 receipt (and dual-persona HTML report at `.\evidence-comparison\comparison-report.html`).
+```powershell
+git clone https://github.com/thamas97/verimetry.git; cd verimetry
+py -3 -m venv .venv; .\.venv\Scripts\Activate.ps1; python -m pip install -e .
+```
 
-> **Prefer a 1-click desktop UI?** Run **`python -m verimetry gui`** (zero extra dependencies—Python stdlib `tkinter`) for the guided 3-step live test, UAC elevation relaunch, Tamper Trap, and anonymized Issue #1 summary copy. See [`docs/live-test-guide.md`](./docs/live-test-guide.md) for the side-by-side GUI + CLI walkthrough.
+### Track A — GUI (1-click, zero extra dependencies)
+```powershell
+python -m verimetry gui
+```
+**Step 1** *Run Non-Elevated Assess* (honest `INCONCLUSIVE` gates) → **Step 2** *Relaunch as Administrator (UAC)* → *Run Elevated Assess & Compare* (+ dual-persona HTML report) → **Step 3** *Verify Offline* / *Test Tamper Trap* → *Copy Anonymized Summary for Issue #1*. Full walkthrough: [`docs/live-test-guide.md`](./docs/live-test-guide.md).
+
+### Track B — PowerShell CLI
+- **Step 1 (Standard user, zero risk):** generate a keypair and run `assess` non-elevated; privilege-gated checks cleanly output `INCONCLUSIVE` instead of fabricating `FAIL`s or crashing.
+- **Step 2 (Elevated, test VM / lab host):** run `assess` as Administrator, `compare` against Step 1 (`--public` is required with an external `--key`), then `verify` the offline DSSE v1 receipt.
 
 ```powershell
 # Step 1 (Standard user, zero risk — observe honest INCONCLUSIVE gates):
@@ -51,7 +61,7 @@ python -m verimetry compare --before .\evidence --after .\evidence-elevated --ou
 python -m verimetry verify --receipt .\evidence-comparison\comparison-receipt.json --public .\verimetry-key.pub.pem --show
 ```
 
-> **Safety & privacy guarantee:** Verimetry is strictly read-only, installs `0` kernel drivers or daemons, makes `0` host mutations, and one-way hashes local host identifiers into `host_fingerprint_sha256`. Hit an edge case on a localized OS, third-party EDR, or nested VM? Share your verdict counts in the [pinned `v1.0.0` Live Fleet Test issue](https://github.com/thamas97/verimetry/issues/1).
+> **Safety & privacy guarantee:** Verimetry is strictly read-only, installs `0` kernel drivers or daemons, makes `0` host mutations, has a single runtime dependency (`cryptography`; the GUI uses only stdlib `tkinter`), and one-way hashes local host identifiers into `host_fingerprint_sha256`. Report results and edge cases (localized OS, third-party EDR, nested VM) in the [pinned Live Fleet Test issue #1](https://github.com/thamas97/verimetry/issues/1) — strip hostnames first.
 
 ---
 

@@ -23,7 +23,7 @@ Before starting, confirm three facts:
 Run inside a disposable lab VM or a Windows host you are authorized to assess:
 
 ```powershell
-git clone --branch v1.0.0 https://github.com/thamas97/verimetry.git
+git clone https://github.com/thamas97/verimetry.git   # main branch (the GUI is not in the v1.0.0 tag)
 cd verimetry
 py -3 -m venv .venv
 .\.venv\Scripts\Activate.ps1
