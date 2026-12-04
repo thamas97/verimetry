@@ -33,11 +33,10 @@ Building a Go, Rust, or TypeScript verifier? See the 8 golden pass/fail DSSE con
 
 ## 2-Minute Live Windows Test (Non-Elevated → Elevated Delta)
 
-Run inside a disposable test VM or a Windows 10/11 / Server host you are authorized to assess. Use **`main`** (the GUI is not in the `v1.0.0` tag):
+Run inside a disposable test VM or a Windows 10/11 / Server host you are authorized to assess. Install from PyPI (v1.0.1+ includes the GUI):
 
 ```powershell
-git clone https://github.com/thamas97/verimetry.git; cd verimetry
-py -3 -m venv .venv; .\.venv\Scripts\Activate.ps1; python -m pip install -e .
+py -3 -m venv .venv; .\.venv\Scripts\Activate.ps1; python -m pip install verimetry
 ```
 
 ### Track A — GUI (1-click, zero extra dependencies)

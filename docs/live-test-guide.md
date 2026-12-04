@@ -23,11 +23,9 @@ Before starting, confirm three facts:
 Run inside a disposable lab VM or a Windows host you are authorized to assess:
 
 ```powershell
-git clone https://github.com/thamas97/verimetry.git   # main branch (the GUI is not in the v1.0.0 tag)
-cd verimetry
 py -3 -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install -e .
+python -m pip install verimetry   # v1.0.1+ includes the GUI
 ```
 
 > **Gotcha #1 — PowerShell Execution Policy:** If `Activate.ps1` fails with *"running scripts is disabled on this system"*, **do not** loosen global execution policy. Either scope it to that single terminal (`Set-ExecutionPolicy -Scope Process Bypass`) or skip activation and prefix commands with `.\.venv\Scripts\python.exe -m verimetry ...`.
