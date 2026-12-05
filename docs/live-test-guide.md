@@ -1,6 +1,6 @@
-# Live Windows Test Guide & Teaching Notes (`v1.0.3`)
+# Live Windows Test Guide & Teaching Notes (`v1.0.4`)
 
-Use this guide when running your first live **Verimetry** assessment on a Windows 10/11 or Windows Server machine (or teaching a teammate step-by-step). Every command uses **zero extra dependencies** beyond `cryptography`—including the native Tkinter desktop GUI (`python -m verimetry gui`).
+Use this guide when running your first live **Verimetry** assessment on a Windows 10/11 or Windows Server machine (or teaching a teammate step-by-step). Every command uses **zero extra dependencies** beyond `cryptography`—including the local browser-based **Control Plane UI** (`python -m verimetry gui`, bound strictly to `127.0.0.1`).
 
 ---
 
@@ -8,7 +8,7 @@ Use this guide when running your first live **Verimetry** assessment on a Window
 
 Before starting, confirm three facts:
 
-1. **Windows-only for live host checks:** `assess` and `inspect` require Windows 10/11 or Windows Server. On Linux/macOS, `python -m verimetry gui` automatically runs in **Demo Mode** (synthetic Windows Internals suite) so you can still preview the 3-step workflow.
+1. **Windows-only for live host checks:** `assess` and `inspect` require Windows 10/11 or Windows Server. On Linux/macOS, `python -m verimetry gui` automatically runs in **Demo Mode** (synthetic Windows Internals suite) so you can still preview the MSSP ↔ Customer workflow.
 2. **Strictly read-only & zero-driver:** Verimetry installs **`0` kernel drivers**, **`0` background services/daemons**, makes **`0` outbound network calls**, and **never modifies** registry keys, audit policies, firewall rules, or BCD entries.
    - The only active actions during `assess` are 3 tiny, harmless local canaries:
      - Emit one informational `VERIMETRY_ETW_MARKER_*` entry to the local `Application` log (no registry source registration).
@@ -25,23 +25,23 @@ Run inside a disposable lab VM or a Windows host you are authorized to assess:
 ```powershell
 py -3 -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade verimetry   # installs or upgrades from v1.0.1/v1.0.2 to latest
+python -m pip install --upgrade verimetry   # installs or upgrades to v1.0.4+
 ```
 
 > **Gotcha #1 — PowerShell Execution Policy:** If `Activate.ps1` fails with *"running scripts is disabled on this system"*, **do not** loosen global execution policy. Either scope it to that single terminal (`Set-ExecutionPolicy -Scope Process Bypass`) or skip activation and prefix commands with `.\.venv\Scripts\python.exe -m verimetry ...`.
 
 ---
 
-## 2. Side-by-Side Walkthrough: Track A (GUI) vs. Track B (PowerShell CLI)
+## 2. Side-by-Side Walkthrough: Track A (Browser Control Plane) vs. Track B (PowerShell CLI)
 
-| Stage | Track A — Native GUI (1-Click Visual Flow) | Track B — PowerShell CLI Flow |
+| Stage | Track A — Local Browser Control Plane (1-Click Visual Flow) | Track B — PowerShell CLI Flow |
 | :--- | :--- | :--- |
-| **Launch / Setup** | Run **`python -m verimetry gui`** (or `verimetry-gui`). Verify the top-right badge shows **`Standard User (Non-Elevated)`** and the green read-only banner is visible. | Stay in your standard (non-Administrator) PowerShell window in the `verimetry` folder. |
-| **Step 1: Non-Elevated Baseline (`INCONCLUSIVE` Demo)** | In **Step 1 · Standard User Baseline**, click **Run Non-Elevated Assess**. The GUI auto-generates `.\verimetry-key.pem` via `init_keys()`, runs `assess` on a background thread into `.\evidence`, and renders color-coded `PASS` / `FAIL` / `INCONCLUSIVE` badges. | `python -m verimetry keygen --private .\verimetry-key.pem`<br>`python -m verimetry assess --out .\evidence --key .\verimetry-key.pem` |
-| **Step 2: Elevate & Delta Compare** | Switch to **Step 2 · Elevated Assess & Compare** and click **Relaunch as Administrator (UAC)**. Once the elevated window opens (with Step 1 baseline auto-loaded), click **Run Elevated Assess & Compare**, then click **Open Dual-Persona HTML Report**. | Open an **Administrator PowerShell** in the same folder, then run:<br>`python -m verimetry assess --out .\evidence-elevated --key .\verimetry-key.pem`<br>`python -m verimetry compare --before .\evidence --after .\evidence-elevated --out .\evidence-comparison --key .\verimetry-key.pem --public .\verimetry-key.pub.pem`<br>`start .\evidence-comparison\comparison-report.html` |
-| **Step 3: Offline Verify & Tamper Trap** | Switch to **Step 3 · Offline Verify & Tamper Trap** (receipt & `.pub.pem` auto-filled). Click **Verify Offline** to confirm `VERIFIED`, then click **Test Tamper Trap** to copy to `.\forged.json`, flip 1 payload byte, and watch `verify()` return fail-closed **`REJECTED`**. | `python -m verimetry verify --receipt .\evidence-comparison\comparison-receipt.json --public .\verimetry-key.pub.pem --show`<br>*(Tamper test: copy a receipt to `.\forged.json`, alter 1 character in `"payload"`, re-run `verify` → `REJECTED`.)* |
-| **Share Edge Cases (Issue #1)** | Click **Copy Anonymized Summary for Issue #1** (copies the 5-line template with hostnames and private keys stripped), then click **Open Issue #1** and paste. | Fill in the 5-line template in [Issue #1](https://github.com/thamas97/verimetry/issues/1) (strip hostnames before posting; `host_fingerprint_sha256` is already hashed). |
-| **Clean Teardown** | Click **Clean Up Local Evidence** and confirm the dialog (`.\evidence*`, `.\verimetry-key*.pem`, and `.\forged.json` are removed cleanly). | `Remove-Item -Recurse -Force .\evidence, .\evidence-elevated, .\evidence-comparison, .\verimetry-key.pem, .\verimetry-key.pub.pem, .\forged.json -ErrorAction SilentlyContinue` |
+| **Launch / Setup** | Run **`python -m verimetry gui`** (or `verimetry-gui`). Your browser opens `http://127.0.0.1:<port>/` (strict localhost + per-session token). Verify the header pill shows **`Standard User (Non-Elevated)`**. | Stay in your standard (non-Administrator) PowerShell window in the `verimetry` folder. |
+| **Step 1: Non-Elevated Baseline (`INCONCLUSIVE` Demo)** | Optionally enter **MSSP Name** and **Customer Tenant**, then click **Run Live Assessment**. Verimetry auto-generates `.\verimetry-key.pem`, runs read-only checks into `.\evidence`, and displays the honest 3-way Telemetry Truth Split (`✓ PASS` / `◇ INCONCLUSIVE` / `✕ FAIL`) plus matching DSSE SHA-256 & Ed25519 Key Fingerprint. | `python -m verimetry keygen --private .\verimetry-key.pem`<br>`python -m verimetry assess --out .\evidence --key .\verimetry-key.pem` |
+| **Step 2: Elevate & Delta Compare** | Click **Relaunch Elevated (UAC)**. Once the elevated Control Plane tab opens (with your baseline auto-loaded), click **Run Live Assessment** → **Compare Before → After**, then toggle **MSSP Multi-Tenant Command ↔ Customer Trust Portal** or click **Export 1-Page Executive PDF**. | Open an **Administrator PowerShell** in the same folder, then run:<br>`python -m verimetry assess --out .\evidence-elevated --key .\verimetry-key.pem`<br>`python -m verimetry compare --before .\evidence --after .\evidence-elevated --out .\evidence-comparison --key .\verimetry-key.pem --public .\verimetry-key.pub.pem`<br>`start .\evidence-comparison\comparison-report.html` |
+| **Step 3: Matching Receipt & 1-Byte Tamper Trap** | In the pinned **Cryptographic Match Seal** banner (visible in both views), click **Inspect & Simulate 1-Byte Tamper** → **Verify Intact Receipt** (`VALID`), then **Simulate 1-Byte Tamper** (flips 1 bit in memory without touching disk and returns fail-closed **`REJECTED`**). | `python -m verimetry verify --receipt .\evidence-comparison\comparison-receipt.json --public .\verimetry-key.pub.pem --show`<br>*(Tamper test: copy a receipt to `.\forged.json`, alter 1 character in `"payload"`, re-run `verify` → `REJECTED`.)* |
+| **Share Edge Cases (Issue #1)** | Click **Copy Issue #1 Summary** in the top bar (copies the 5-line template with hostnames and private keys stripped), then paste in [Issue #1](https://github.com/thamas97/verimetry/issues/1). | Fill in the 5-line template in [Issue #1](https://github.com/thamas97/verimetry/issues/1) (strip hostnames before posting; `host_fingerprint_sha256` is already hashed). |
+| **Clean Teardown** | Stop the server (`Ctrl+C`) and remove local evidence folders (`.\evidence*`, `.\verimetry-key*.pem`, `.\tenants\`). | `Remove-Item -Recurse -Force .\evidence, .\evidence-elevated, .\evidence-comparison, .\verimetry-key.pem, .\verimetry-key.pub.pem, .\forged.json -ErrorAction SilentlyContinue` |
 
 ---
 
