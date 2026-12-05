@@ -1286,7 +1286,7 @@ def test_compliance_refs_pci_dss_and_soc2_in_receipts_and_reports(tmp_path):
         if tid in ("WIN-KERNEL-PPL-HVCI", "WIN-XPROC-HANDLE", "WIN-LSA-SSP-AUDIT"):
             assert "PCI-DSS 4.0.1: 10.2.1" in refs
         if tid == "WIN-CMDLINE-WMI":
-            assert "PCI-DSS 4.0.1: 6.4.3" in refs
+            assert "PCI-DSS 4.0.1: 10.2.1.2" in refs
 
     rep_html = (demo_dir / "report.html").read_text(encoding="utf-8")
     customer_part, rest = rep_html.split('aria-label="MSSP Operations View"', 1)

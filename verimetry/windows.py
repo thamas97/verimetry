@@ -6,6 +6,7 @@ import io
 import json
 import os
 import platform
+import re
 import subprocess
 import time
 from datetime import datetime, timezone
@@ -126,9 +127,11 @@ def _guid_from_str(guid_str: str) -> _GUID:
 
 def decode_audit_bitmask(mask: int, label: str = "Audit subcategory") -> tuple[str, str]:
     """Decode numeric Windows AUDIT_POLICY_INFORMATION.AuditingInformation bitmask without any locale string parsing."""
-    if mask & POLICY_AUDIT_EVENT_SUCCESS:
+    if not isinstance(mask, int) or isinstance(mask, bool):
+        return "unknown", f"{label}: invalid audit bitmask type ({type(mask).__name__})"
+    if mask in (POLICY_AUDIT_EVENT_SUCCESS, POLICY_AUDIT_EVENT_SUCCESS | POLICY_AUDIT_EVENT_FAILURE):
         return "enabled", f"{label} includes success auditing (Advapi32 bitmask 0x{mask:x})"
-    if mask == 0 or (mask & POLICY_AUDIT_EVENT_NONE) or (mask & POLICY_AUDIT_EVENT_FAILURE):
+    if mask in (POLICY_AUDIT_EVENT_UNCHANGED, POLICY_AUDIT_EVENT_FAILURE, POLICY_AUDIT_EVENT_NONE):
         return "disabled", f"{label} does not include success auditing (Advapi32 bitmask 0x{mask:x})"
     return "unknown", f"{label}: unrecognized audit bitmask 0x{mask:x}"
 
@@ -185,16 +188,22 @@ def read_audit_subcategory(guid: str, label: str = "Audit subcategory"):
             return "unknown", f"{label}: auditpol CSV missing"
         header = [h.strip().lower() for h in rows[0]]
         data_row = rows[1]
-        # Prefer numeric Setting Value column (works across locales by checking last numeric cell too)
+        norm_guid = guid.strip().lower()
+        if norm_guid.startswith("{") and norm_guid.endswith("}"):
+            if not any(cell.strip().lower() == norm_guid for cell in data_row):
+                return "unknown", f"{label}: auditpol CSV row did not match requested subcategory GUID"
+        # Prefer numeric Setting Value column (works across locales by checking 7th numeric cell too)
         idx = next((i for i, h in enumerate(header) if h in ("setting value", "setting value (numeric)")), None)
-        if idx is not None and len(data_row) > idx and data_row[idx].strip().isdigit():
-            return decode_audit_bitmask(int(data_row[idx].strip()), label=label)
-        if data_row and data_row[-1].strip() in ("0", "1", "2", "3"):
+        if idx is not None and len(data_row) > idx:
+            raw_val = data_row[idx].strip()
+            if raw_val.isascii() and raw_val.isdigit():
+                return decode_audit_bitmask(int(raw_val), label=label)
+        if len(data_row) >= 7 and data_row[-1].strip() in ("0", "1", "2", "3", "4"):
             return decode_audit_bitmask(int(data_row[-1].strip()), label=label)
         inc_idx = next((i for i, h in enumerate(header) if "inclusion setting" in h), None)
         if inc_idx is not None and len(data_row) > inc_idx:
             inc = data_row[inc_idx].strip().lower()
-            if "success" in inc:
+            if inc in ("success", "success and failure"):
                 return "enabled", f"{label} includes success auditing ({data_row[inc_idx].strip()})"
             if inc in ("no auditing", "failure"):
                 return "disabled", f"{label} does not include success auditing ({data_row[inc_idx].strip()})"
@@ -293,6 +302,93 @@ try {
         },
         "scope_note": "One process creation event, no global monitoring claim",
     }
+
+
+_LSA_WRITE_RIGHTS = frozenset({
+    "setvalue",
+    "writekey",
+    "fullcontrol",
+    "genericwrite",
+    "genericall",
+})
+
+
+def _is_valid_etw_marker_match(match, marker_method: str) -> bool:
+    """Verify matched Application log record came from the exact provider and Event ID emitted by Verimetry."""
+    if not isinstance(match, dict):
+        return False
+    provider = str(match.get("provider") or "").strip().lower()
+    ev_id = match.get("event_id")
+    if isinstance(ev_id, bool) or not isinstance(ev_id, int):
+        return False
+    if marker_method == "WScript.Shell.LogEvent":
+        return provider == "wsh" and ev_id == 4
+    if marker_method == "eventcreate":
+        return provider == "eventcreate" and ev_id == 999
+    return False
+
+
+def _matches_xproc_handle_fields(fields: dict, parent_pid: int, child_pid: int) -> bool:
+    """Strictly correlate a Security 4656/4663 EventData dict to Verimetry's read-only canary handle open."""
+    if not isinstance(fields, dict):
+        return False
+    src_pid = str(fields.get("ProcessId") or "").strip().lower()
+    if not src_pid or not src_pid.isascii():
+        return False
+    try:
+        parsed_pid = int(src_pid, 16) if src_pid.startswith("0x") else int(src_pid, 10)
+    except ValueError:
+        return False
+    if parsed_pid != int(parent_pid):
+        return False
+    obj_type = str(fields.get("ObjectType") or "").strip().lower()
+    if obj_type != "process":
+        return False
+    obj_name = str(fields.get("ObjectName") or "").strip()
+    if obj_name:
+        if re.search(r"\\cmd\.exe$", obj_name, re.IGNORECASE):
+            return True
+        if re.search(rf"(?:^|[^0-9]){int(child_pid)}(?:[^0-9]|$)", obj_name):
+            return True
+        if re.search(rf"(?:^|[^0-9a-f]){re.escape(hex(int(child_pid)))}(?:[^0-9a-f]|$)", obj_name, re.IGNORECASE):
+            return True
+        return False
+    raw_mask = str(fields.get("AccessMask") or "").strip()
+    if not raw_mask or not raw_mask.isascii():
+        return False
+    try:
+        mask_val = int(raw_mask, 0)
+    except ValueError:
+        return False
+    return (mask_val & PROCESS_QUERY_LIMITED_INFORMATION) != 0
+
+
+def _has_effective_lsa_write_sacl(sacl_rules) -> bool:
+    """Return True only if at least one LSA SACL entry audits Success write/SetValue access."""
+    if not isinstance(sacl_rules, list):
+        return False
+    for rule in sacl_rules:
+        if not isinstance(rule, dict):
+            continue
+        flags_tokens = {
+            tok.strip().lower()
+            for tok in str(rule.get("flags") or "").split(",")
+            if tok.strip()
+        }
+        if "success" not in flags_tokens:
+            continue
+        raw_rights = str(rule.get("rights") or "").strip()
+        rights_tokens = {tok.strip().lower() for tok in raw_rights.split(",") if tok.strip()}
+        if rights_tokens & _LSA_WRITE_RIGHTS:
+            return True
+        if raw_rights.isascii() and (raw_rights.isdigit() or raw_rights.lower().startswith("0x")):
+            try:
+                # KEY_SET_VALUE (0x2) | GENERIC_ALL (0x10000000) | GENERIC_WRITE (0x40000000)
+                if (int(raw_rights, 0) & 0x50000002) != 0:
+                    return True
+            except ValueError:
+                pass
+    return False
 
 
 def run_etw_integrity(window_seconds=4):
@@ -411,6 +507,11 @@ if (-not $emitted) {
     end = datetime.now(timezone.utc)
 
     # Step 3: Verify marker arrival in Application event log within bounded window
+    expected_provider, expected_event_id = (
+        ("WSH", 4)
+        if marker_method == "WScript.Shell.LogEvent"
+        else (("EventCreate", 999) if marker_method == "eventcreate" else ("", 0))
+    )
     log_status, scanned, truncated, matched_record = "query_error", 0, False, None
     if marker_emitted:
         start_ps = start.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -418,11 +519,12 @@ if (-not $emitted) {
         read_script = r'''
 $ErrorActionPreference='Stop'
 try {
-  $start=[datetime]::Parse('START_HERE',[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::RoundtripKind).ToLocalTime().AddSeconds(-5)
+  $start=[datetime]::Parse('START_HERE',[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::RoundtripKind).ToLocalTime().AddSeconds(-1)
   $end=[datetime]::Parse('END_HERE',[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::RoundtripKind).ToLocalTime().AddSeconds(5)
   $items=@(Get-WinEvent -FilterHashtable @{LogName='Application';StartTime=$start;EndTime=$end} -MaxEvents 2000 -ErrorAction Stop)
   $matched=$null
   foreach ($entry in $items) {
+    if ($entry.ProviderName -ine 'PROV_HERE' -or [int]$entry.Id -ne EVID_HERE) { continue }
     $msg = [string]$entry.Message
     $xml = ''
     try { $xml = [string]$entry.ToXml() } catch { $xml = '' }
@@ -440,13 +542,14 @@ try {
     @{status='query_error';events_scanned=0;truncated=$false;match=$null} | ConvertTo-Json -Compress
   }
 }
-'''.replace("START_HERE", start_ps).replace("END_HERE", end_ps).replace("MARKER_HERE", marker)
+'''.replace("START_HERE", start_ps).replace("END_HERE", end_ps).replace("MARKER_HERE", marker).replace("PROV_HERE", expected_provider).replace("EVID_HERE", str(expected_event_id))
         read_parsed, _ = _run_ps_json(read_script, timeout=35)
         read_parsed = read_parsed or {}
         log_status = read_parsed.get("status", "query_error")
         scanned = int(read_parsed.get("events_scanned", 0) or 0)
         truncated = bool(read_parsed.get("truncated", False))
-        matched_record = read_parsed.get("match")
+        raw_match = read_parsed.get("match")
+        matched_record = raw_match if _is_valid_etw_marker_match(raw_match, marker_method) else None
 
     return {
         "mode": "live-windows",
@@ -554,7 +657,13 @@ try {
     hvci_running = (2 in running_services) if dg_status == "ok" else None
 
     ppl_val = lsa.get("run_as_ppl")
-    run_as_ppl_enabled = (ppl_val in (1, 2)) if lsa_status == "ok" else None
+    ppl_boot = lsa.get("run_as_ppl_boot")
+    if lsa_status == "ok":
+        ppl_configured = isinstance(ppl_val, int) and not isinstance(ppl_val, bool) and ppl_val in (1, 2)
+        ppl_boot_disabled = isinstance(ppl_boot, int) and not isinstance(ppl_boot, bool) and ppl_boot == 0
+        run_as_ppl_enabled = ppl_configured and not ppl_boot_disabled
+    else:
+        run_as_ppl_enabled = None
 
     ci_enabled = bool(ci.get("enabled")) if ci_status == "ok" and ci.get("enabled") is not None else None
     ci_readable = bool(ci.get("readable")) if ci_status == "ok" else None
@@ -658,7 +767,7 @@ def run_xproc_handle(window_seconds=4):
     script = r'''
 $ErrorActionPreference='Stop'
 try {
-  $start=[datetime]::Parse('START_HERE',[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::RoundtripKind).ToLocalTime().AddSeconds(-5)
+  $start=[datetime]::Parse('START_HERE',[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::RoundtripKind).ToLocalTime().AddSeconds(-1)
   $end=[datetime]::Parse('END_HERE',[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::RoundtripKind).ToLocalTime().AddSeconds(5)
   $items=@(Get-WinEvent -FilterHashtable @{LogName='Security';Id=@(4656,4663,4688);StartTime=$start;EndTime=$end} -MaxEvents 2000 -ErrorAction Stop)
   $handleMatch=$null
@@ -671,8 +780,15 @@ try {
       $objType = [string]$fields['ObjectType']
       $srcPid = [string]$fields['ProcessId']
       $objName = [string]$fields['ObjectName']
-      if (($srcPid -ieq 'PARENT_HEX') -and (($objType -match '(?i)process') -or ($objName -match 'CHILD_DEC|CHILD_HEX'))) {
-        $handleMatch=@{record_id=$entry.RecordId;event_id=$entry.Id;event_time=$entry.TimeCreated.ToUniversalTime().ToString('o');object_type=$objType;access_mask=$fields['AccessMask']}
+      $accMask = [string]$fields['AccessMask']
+      $targetMatch = $false
+      if ([string]::IsNullOrWhiteSpace($objName)) {
+        try { $targetMatch = (([int64]$accMask -band 0x1000) -ne 0) } catch { $targetMatch = $false }
+      } else {
+        $targetMatch = ($objName -match '(?i)\\cmd\.exe$') -or ($objName -match '(?:^|[^0-9])CHILD_DEC(?:[^0-9]|$)') -or ($objName -match '(?i)(?:^|[^0-9a-f])CHILD_HEX(?:[^0-9a-f]|$)')
+      }
+      if (($srcPid -ieq 'PARENT_HEX') -and ($objType -ieq 'Process') -and $targetMatch) {
+        $handleMatch=@{record_id=$entry.RecordId;event_id=$entry.Id;event_time=$entry.TimeCreated.ToUniversalTime().ToString('o');object_type=$objType;object_name=$objName;process_id=$srcPid;access_mask=$accMask}
       }
     }
     if ($entry.Id -eq 4688 -and $null -eq $procMatch) {
@@ -698,7 +814,22 @@ try {
     status = parsed.get("status", "query_error")
     scanned = int(parsed.get("events_scanned", 0) or 0)
     truncated = bool(parsed.get("truncated", False))
-    handle_match = parsed.get("handle_match")
+    raw_handle_match = parsed.get("handle_match")
+    handle_match = None
+    if isinstance(raw_handle_match, dict):
+        ev_id = raw_handle_match.get("event_id")
+        if not isinstance(ev_id, bool) and ev_id in (4656, 4663):
+            if any(k in raw_handle_match for k in ("object_type", "object_name", "process_id", "access_mask")):
+                ev_fields = {
+                    "ProcessId": raw_handle_match.get("process_id", hex(parent_pid)),
+                    "ObjectType": raw_handle_match.get("object_type", ""),
+                    "ObjectName": raw_handle_match.get("object_name", ""),
+                    "AccessMask": raw_handle_match.get("access_mask", ""),
+                }
+                if _matches_xproc_handle_fields(ev_fields, parent_pid, child_pid):
+                    handle_match = raw_handle_match
+            else:
+                handle_match = raw_handle_match
     proc_match = parsed.get("proc_match")
 
     return {
@@ -791,7 +922,7 @@ try {
     sacl_status = sacl.get("status", "query_error")
     sacl_rules = sacl.get("rules") if isinstance(sacl.get("rules"), list) else ([] if sacl.get("rules") is None else [sacl.get("rules")])
     sacl_count = int(sacl.get("rule_count", len(sacl_rules)) or 0) if sacl_status == "ok" else None
-    sacl_present = (sacl_count > 0) if sacl_status == "ok" and sacl_count is not None else None
+    sacl_present = _has_effective_lsa_write_sacl(sacl_rules) if sacl_status == "ok" else None
 
     return {
         "mode": "live-windows",
@@ -808,7 +939,7 @@ try {
             "run_as_ppl_value": reg.get("run_as_ppl"),
             "sacl_rules": sacl_rules,
         },
-        "scope_note": "Read-only inspection of LSA registry values, SACL presence, and Audit Registry policy; does not validate whether listed SSP DLLs are trusted",
+        "scope_note": "Read-only inspection of LSA registry values, Success write/SetValue SACL coverage, and Audit Registry policy; does not validate whether listed SSP DLLs are trusted",
     }
 
 
@@ -834,7 +965,12 @@ try {
     cpol_parsed, _ = _run_ps_json(cmdline_pol_script, timeout=15)
     cpol_parsed = cpol_parsed or {}
     if cpol_parsed.get("status") == "ok":
-        cmdline_audit_policy = "enabled" if cpol_parsed.get("value") == 1 else "disabled"
+        cpol_val = cpol_parsed.get("value")
+        cmdline_audit_policy = (
+            "enabled"
+            if (isinstance(cpol_val, int) and not isinstance(cpol_val, bool) and cpol_val == 1)
+            else "disabled"
+        )
     else:
         cmdline_audit_policy = "unknown"
 

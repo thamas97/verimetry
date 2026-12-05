@@ -101,14 +101,14 @@ def relaunch_as_admin(
             argv_parts = ["-m", "verimetry", "gui"]
             if workdir is not None:
                 resolved = str(Path(workdir).resolve())
-                argv_parts.extend(["--workdir", resolved])
+                argv_parts.append(f"--workdir={resolved}")
                 lp_dir = resolved
             else:
                 lp_dir = None
             if clean_client is not None:
-                argv_parts.extend(["--client", clean_client])
+                argv_parts.append(f"--client={clean_client}")
             if clean_mssp is not None:
-                argv_parts.extend(["--mssp", clean_mssp])
+                argv_parts.append(f"--mssp={clean_mssp}")
             params = subprocess.list2cmdline(argv_parts)
         rc = shell32.ShellExecuteW(
             None,

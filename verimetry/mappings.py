@@ -125,6 +125,15 @@ def compact_compliance_pills(refs: Iterable[str] | None) -> tuple[str, ...]:
     return tuple(result)
 
 
+COMPLIANCE_SCOPE_NOTE: str = (
+    "Point-in-time technical telemetry verification supporting the listed PCI-DSS v4.0.1 "
+    "(e.g., 10.2 audit log generation and 10.7.2 security-control failure detection) and SOC 2 "
+    "(e.g., CC7.2 system monitoring) criteria. Verimetry does not provide continuous 24/7 alerting "
+    "SLAs, 12-month log retention verification (10.5), payment-page script integrity (6.4.3/11.6.1), "
+    "or a QSA/CPA compliance attestation."
+)
+
+
 _TECH_T1003_001 = MitreTechnique("T1003.001", "OS Credential Dumping: LSASS Memory")
 _TECH_T1047 = MitreTechnique("T1047", "Windows Management Instrumentation")
 _TECH_T1055 = MitreTechnique("T1055", "Process Injection")
@@ -138,7 +147,6 @@ _TECH_T1547_005 = MitreTechnique("T1547.005", "Boot or Logon Autostart Execution
 _TECH_T1556 = MitreTechnique("T1556", "Modify Authentication Process")
 _TECH_T1562_001 = MitreTechnique("T1562.001", "Impair Defenses: Disable or Modify Tools")
 _TECH_T1562_002 = MitreTechnique("T1562.002", "Impair Defenses: Disable Windows Event Logging")
-_TECH_T1562_003 = MitreTechnique("T1562.003", "Impair Defenses: Impair Command History Logging")
 _TECH_T1562_004 = MitreTechnique("T1562.004", "Impair Defenses: Disable or Modify System Firewall")
 _TECH_T1562_006 = MitreTechnique("T1562.006", "Impair Defenses: Indicator Blocking")
 _TECH_T1562_008 = MitreTechnique("T1562.008", "Impair Defenses: Disable or Modify Cloud Logs")
@@ -160,6 +168,7 @@ CHECK_MAPPINGS: Mapping[str, CheckMapping] = MappingProxyType(
             techniques=(_TECH_T1059, _TECH_T1562_002),
             pci_dss_refs=(
                 "PCI-DSS 4.0.1: 10.2",
+                "PCI-DSS 4.0.1: 10.2.1",
                 "PCI-DSS 4.0.1: 10.2.1.2",
                 "PCI-DSS 4.0.1: 10.7.2",
             ),
@@ -170,8 +179,7 @@ CHECK_MAPPINGS: Mapping[str, CheckMapping] = MappingProxyType(
             techniques=(_TECH_T1562_006, _TECH_T1562_002),
             pci_dss_refs=(
                 "PCI-DSS 4.0.1: 10.2",
-                "PCI-DSS 4.0.1: 10.3",
-                "PCI-DSS 4.0.1: 10.5",
+                "PCI-DSS 4.0.1: 10.2.1",
                 "PCI-DSS 4.0.1: 10.7.2",
             ),
             soc2_refs=("SOC 2: CC7.2",),
@@ -180,8 +188,7 @@ CHECK_MAPPINGS: Mapping[str, CheckMapping] = MappingProxyType(
             tactic="Defense Evasion / Credential Access",
             techniques=(_TECH_T1068, _TECH_T1562_001, _TECH_T1003_001),
             pci_dss_refs=(
-                "PCI-DSS 4.0.1: 8.2",
-                "PCI-DSS 4.0.1: 8.3",
+                "PCI-DSS 4.0.1: 2.2",
                 "PCI-DSS 4.0.1: 10.2",
                 "PCI-DSS 4.0.1: 10.2.1",
                 "PCI-DSS 4.0.1: 10.7.2",
@@ -189,49 +196,43 @@ CHECK_MAPPINGS: Mapping[str, CheckMapping] = MappingProxyType(
             soc2_refs=("SOC 2: CC6.1", "SOC 2: CC7.2"),
         ),
         "WIN-XPROC-HANDLE": CheckMapping(
-            tactic="Credential Access / Defense Evasion",
-            techniques=(_TECH_T1003_001, _TECH_T1055, _TECH_T1106),
+            tactic="Defense Evasion / Execution",
+            techniques=(_TECH_T1055, _TECH_T1106),
             pci_dss_refs=(
-                "PCI-DSS 4.0.1: 8.2",
-                "PCI-DSS 4.0.1: 8.3",
                 "PCI-DSS 4.0.1: 10.2",
                 "PCI-DSS 4.0.1: 10.2.1",
+                "PCI-DSS 4.0.1: 10.7.2",
             ),
-            soc2_refs=("SOC 2: CC6.1", "SOC 2: CC7.2"),
+            soc2_refs=("SOC 2: CC7.2",),
         ),
         "WIN-LSA-SSP-AUDIT": CheckMapping(
             tactic="Credential Access / Persistence",
-            techniques=(_TECH_T1547_005, _TECH_T1003_001, _TECH_T1556, _TECH_T1562_002),
+            techniques=(_TECH_T1547_005, _TECH_T1556, _TECH_T1562_002),
             pci_dss_refs=(
-                "PCI-DSS 4.0.1: 8.2",
-                "PCI-DSS 4.0.1: 8.3",
                 "PCI-DSS 4.0.1: 10.2",
                 "PCI-DSS 4.0.1: 10.2.1",
-                "PCI-DSS 4.0.1: 10.3",
+                "PCI-DSS 4.0.1: 10.2.1.7",
                 "PCI-DSS 4.0.1: 10.7.2",
             ),
-            soc2_refs=("SOC 2: CC6.1", "SOC 2: CC7.2"),
+            soc2_refs=("SOC 2: CC7.2",),
         ),
         "WIN-CMDLINE-WMI": CheckMapping(
             tactic="Execution / Persistence",
             techniques=(_TECH_T1059, _TECH_T1047, _TECH_T1562_002),
             pci_dss_refs=(
-                "PCI-DSS 4.0.1: 6.4.3",
                 "PCI-DSS 4.0.1: 10.2",
+                "PCI-DSS 4.0.1: 10.2.1",
                 "PCI-DSS 4.0.1: 10.2.1.2",
-                "PCI-DSS 4.0.1: 11.6.1",
+                "PCI-DSS 4.0.1: 10.7.2",
             ),
-            soc2_refs=("SOC 2: CC7.2", "SOC 2: CC8.1"),
+            soc2_refs=("SOC 2: CC7.2",),
         ),
         "WIN-ASSURANCE-COMPARE": CheckMapping(
             tactic="Defense Evasion / Post-Change Assurance",
             techniques=(_TECH_T1685, _TECH_T1562_001, _TECH_T1562_002, _TECH_T1562_006),
             pci_dss_refs=(
-                "PCI-DSS 4.0.1: 6.3",
                 "PCI-DSS 4.0.1: 10.2",
                 "PCI-DSS 4.0.1: 10.7.2",
-                "PCI-DSS 4.0.1: 11.3",
-                "PCI-DSS 4.0.1: 11.4",
             ),
             soc2_refs=("SOC 2: CC7.2", "SOC 2: CC8.1"),
         ),
@@ -240,7 +241,7 @@ CHECK_MAPPINGS: Mapping[str, CheckMapping] = MappingProxyType(
             techniques=(_TECH_T1685_001, _TECH_T1562_001),
             pci_dss_refs=(
                 "PCI-DSS 4.0.1: 5.2",
-                "PCI-DSS 4.0.1: 10.2.1",
+                "PCI-DSS 4.0.1: 5.3",
                 "PCI-DSS 4.0.1: 10.7.2",
             ),
             soc2_refs=("SOC 2: CC6.8", "SOC 2: CC7.2"),
@@ -251,18 +252,17 @@ CHECK_MAPPINGS: Mapping[str, CheckMapping] = MappingProxyType(
             pci_dss_refs=(
                 "PCI-DSS 4.0.1: 10.2",
                 "PCI-DSS 4.0.1: 10.3",
-                "PCI-DSS 4.0.1: 10.5",
                 "PCI-DSS 4.0.1: 10.7.2",
             ),
             soc2_refs=("SOC 2: CC7.2",),
         ),
         "WIN-T1685-003-ETW-SYSCALL": CheckMapping(
             tactic="Defense Evasion",
-            techniques=(_TECH_T1685_003, _TECH_T1562_006, _TECH_T1562_002, _TECH_T1562_003),
+            techniques=(_TECH_T1685_003, _TECH_T1562_006, _TECH_T1562_002),
             pci_dss_refs=(
                 "PCI-DSS 4.0.1: 10.2",
+                "PCI-DSS 4.0.1: 10.2.1",
                 "PCI-DSS 4.0.1: 10.3",
-                "PCI-DSS 4.0.1: 10.5",
                 "PCI-DSS 4.0.1: 10.7.2",
             ),
             soc2_refs=("SOC 2: CC7.2",),
@@ -283,8 +283,8 @@ CHECK_MAPPINGS: Mapping[str, CheckMapping] = MappingProxyType(
             pci_dss_refs=(
                 "PCI-DSS 4.0.1: 10.2",
                 "PCI-DSS 4.0.1: 10.2.1",
+                "PCI-DSS 4.0.1: 10.2.1.6",
                 "PCI-DSS 4.0.1: 10.3",
-                "PCI-DSS 4.0.1: 10.5",
                 "PCI-DSS 4.0.1: 10.7.2",
             ),
             soc2_refs=("SOC 2: CC7.2", "SOC 2: CC7.3"),
@@ -294,9 +294,6 @@ CHECK_MAPPINGS: Mapping[str, CheckMapping] = MappingProxyType(
             techniques=(_TECH_T1685_006, _TECH_T1562_001, _TECH_T1068, _TECH_T1003_001),
             pci_dss_refs=(
                 "PCI-DSS 4.0.1: 2.2",
-                "PCI-DSS 4.0.1: 8.2",
-                "PCI-DSS 4.0.1: 8.3",
-                "PCI-DSS 4.0.1: 10.2.1",
                 "PCI-DSS 4.0.1: 10.7.2",
             ),
             soc2_refs=("SOC 2: CC6.1", "SOC 2: CC7.1", "SOC 2: CC7.2"),
@@ -306,8 +303,7 @@ CHECK_MAPPINGS: Mapping[str, CheckMapping] = MappingProxyType(
             techniques=(_TECH_T1685_007, _TECH_T1562_009, _TECH_T1562_001),
             pci_dss_refs=(
                 "PCI-DSS 4.0.1: 2.2",
-                "PCI-DSS 4.0.1: 5.2",
-                "PCI-DSS 4.0.1: 10.2.1",
+                "PCI-DSS 4.0.1: 5.3",
                 "PCI-DSS 4.0.1: 10.7.2",
             ),
             soc2_refs=("SOC 2: CC6.8", "SOC 2: CC7.2"),
