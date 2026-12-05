@@ -231,7 +231,7 @@ wheels = [
 
 [[package]]
 name = "verimetry"
-version = "1.0.1"
+version = "1.0.3"
 source = { editable = "." }
 dependencies = [
     { name = "cryptography" },

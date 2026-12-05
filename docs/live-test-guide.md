@@ -1,4 +1,4 @@
-# Live Windows Test Guide & Teaching Notes (`v1.0.0`)
+# Live Windows Test Guide & Teaching Notes (`v1.0.3`)
 
 Use this guide when running your first live **Verimetry** assessment on a Windows 10/11 or Windows Server machine (or teaching a teammate step-by-step). Every command uses **zero extra dependencies** beyond `cryptography`—including the native Tkinter desktop GUI (`python -m verimetry gui`).
 
@@ -25,7 +25,7 @@ Run inside a disposable lab VM or a Windows host you are authorized to assess:
 ```powershell
 py -3 -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install verimetry   # v1.0.1+ includes the GUI
+python -m pip install --upgrade verimetry   # installs or upgrades from v1.0.1/v1.0.2 to latest
 ```
 
 > **Gotcha #1 — PowerShell Execution Policy:** If `Activate.ps1` fails with *"running scripts is disabled on this system"*, **do not** loosen global execution policy. Either scope it to that single terminal (`Set-ExecutionPolicy -Scope Process Bypass`) or skip activation and prefix commands with `.\.venv\Scripts\python.exe -m verimetry ...`.

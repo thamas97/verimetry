@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 from .core import TEST_SPECS, ALL_VERIMETRY_CHECK_IDS, make_receipt, sanitize_client_label
+from .mappings import CHECK_MAPPINGS, COMPARISON_DRIFT_CONTEXT
 from .receipts import extract_unverified_receipt, load_json_strict, verify
 
 
@@ -309,8 +310,14 @@ def compare_runs(
             hosts.append(host)
 
         spec = TEST_SPECS.get(tid, {})
+        mapping = CHECK_MAPPINGS.get(tid)
         title = (a_rec.get("test") or {}).get("title") or spec.get("title") or tid
         mitre = (a_rec.get("test") or {}).get("mitre_attack") or spec.get("mitre_attack") or ""
+        rec_mitre_struct = a_rec.get("mitre_attack") if isinstance(a_rec.get("mitre_attack"), dict) else (
+            b_rec.get("mitre_attack") if isinstance(b_rec.get("mitre_attack"), dict) else (
+                mapping.to_receipt_mitre() if mapping is not None else {"tactic": "", "techniques": []}
+            )
+        )
         comp_refs = (
             a_rec.get("compliance_refs")
             or (a_rec.get("test") or {}).get("compliance_refs")
@@ -319,6 +326,16 @@ def compare_runs(
             or spec.get("compliance_refs")
             or []
         )
+        pci_refs = (
+            list(mapping.pci_dss_refs)
+            if mapping is not None
+            else [str(r) for r in comp_refs if str(r).strip().upper().startswith("PCI")]
+        )
+        soc2_refs = (
+            list(mapping.soc2_refs)
+            if mapping is not None
+            else [str(r) for r in comp_refs if "SOC 2" in str(r).upper() or str(r).upper().startswith("SOC2")]
+        )
         impact, action = _check_guidance(tid, b_v, a_v)
 
         transitions.append({
@@ -326,7 +343,15 @@ def compare_runs(
             "slug": spec.get("slug", tid.lower()),
             "title": title,
             "mitre_attack": mitre,
+            "mitre_tactic": str(rec_mitre_struct.get("tactic") or ""),
+            "mitre_techniques": [
+                {"id": str(t["id"]), "name": str(t["name"])}
+                for t in (rec_mitre_struct.get("techniques") or [])
+                if isinstance(t, dict) and "id" in t and "name" in t
+            ],
             "compliance_refs": list(comp_refs),
+            "pci_dss_refs": pci_refs,
+            "soc2_refs": soc2_refs,
             "host": host or "unknown",
             "before_verdict": b_v,
             "after_verdict": a_v,
@@ -430,6 +455,12 @@ def compare_runs(
         "unpaired_after_checks": after_only,
         "metrics": metrics,
         "transitions": transitions,
+        "drift_alignment": {
+            "techniques": [t.to_dict() for t in COMPARISON_DRIFT_CONTEXT["techniques"]],
+            "pci_dss_refs": list(COMPARISON_DRIFT_CONTEXT["pci_dss_refs"]),
+            "soc2_refs": list(COMPARISON_DRIFT_CONTEXT["soc2_refs"]),
+            "note": str(COMPARISON_DRIFT_CONTEXT["note"]),
+        },
         "scope_note": "Cryptographically verified point-in-time delta between two Verimetry DSSE evidence runs (integer basis-point metrics; zero floats)",
     }
 

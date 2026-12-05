@@ -17,6 +17,7 @@ from verimetry.core import (
     WINDOWS_INTERNALS_CHECK_IDS,
     TEST_SPECS,
 )
+from verimetry.mappings import CHECK_MAPPINGS
 from verimetry.simulate import scenario_observation, internals_observation
 from verimetry.receipts import extract_unverified_receipt, init_keys, parse_json_strict, sign, verify
 from verimetry.oscal import export_draft
@@ -1279,18 +1280,25 @@ def test_compliance_refs_pci_dss_and_soc2_in_receipts_and_reports(tmp_path):
         assert_no_floats(rec)
         refs = rec.get("compliance_refs")
         assert isinstance(refs, list)
-        assert "PCI-DSS 4.0.1: 10.2, 10.7.2" in refs
+        assert refs == list(CHECK_MAPPINGS[tid].compliance_refs)
+        assert "PCI-DSS 4.0.1: 10.2" in refs
         assert "SOC 2: CC7.2" in refs
         assert rec["test"]["compliance_refs"] == refs
         if tid in ("WIN-KERNEL-PPL-HVCI", "WIN-XPROC-HANDLE", "WIN-LSA-SSP-AUDIT"):
             assert "PCI-DSS 4.0.1: 10.2.1" in refs
+        if tid == "WIN-CMDLINE-WMI":
+            assert "PCI-DSS 4.0.1: 6.4.3" in refs
 
     rep_html = (demo_dir / "report.html").read_text(encoding="utf-8")
     customer_part, rest = rep_html.split('aria-label="MSSP Operations View"', 1)
-    assert "PCI-DSS 4.0.1: 10.2, 10.7.2" in customer_part
-    assert "PCI-DSS 4.0.1: 10.2.1" in customer_part
-    assert "SOC 2: CC7.2" in customer_part
-    assert "PCI-DSS 4.0.1: 10.2, 10.7.2" in rest
+    assert "PCI-DSS 4.0.1:" in customer_part
+    assert "10.2" in customer_part
+    assert "10.7.2" in customer_part
+    assert "10.2.1" in customer_part
+    assert "SOC 2:" in customer_part
+    assert "CC7.2" in customer_part
+    assert "PCI-DSS 4.0.1: 10.2" in rest
+    assert "PCI-DSS 4.0.1: 10.7.2" in rest
     assert "PCI-DSS 4.0.1: 10.2.1" in rest
     assert "SOC 2: CC7.2" in rest
 
@@ -1314,13 +1322,19 @@ def test_compliance_refs_pci_dss_and_soc2_in_receipts_and_reports(tmp_path):
     cmp_rec, _sha, _kid, _pt = extract_unverified_receipt(
         json.loads((c_dir / "comparison-receipt.json").read_text(encoding="utf-8"))
     )
-    assert "PCI-DSS 4.0.1: 10.2, 10.7.2" in cmp_rec["compliance_refs"]
+    assert cmp_rec["compliance_refs"] == list(CHECK_MAPPINGS["WIN-ASSURANCE-COMPARE"].compliance_refs)
+    assert "PCI-DSS 4.0.1: 10.2" in cmp_rec["compliance_refs"]
+    assert "PCI-DSS 4.0.1: 10.7.2" in cmp_rec["compliance_refs"]
     assert "SOC 2: CC7.2" in cmp_rec["compliance_refs"]
     cmp_html = (c_dir / "comparison-report.html").read_text(encoding="utf-8")
     cmp_cust, cmp_mssp = cmp_html.split('aria-label="MSSP Operations View"', 1)
-    assert "PCI-DSS 4.0.1: 10.2, 10.7.2" in cmp_cust
-    assert "SOC 2: CC7.2" in cmp_cust
+    assert "PCI-DSS 4.0.1:" in cmp_cust
+    assert "10.2" in cmp_cust
+    assert "10.7.2" in cmp_cust
+    assert "SOC 2:" in cmp_cust
+    assert "CC7.2" in cmp_cust
     assert "PCI-DSS 4.0.1: 10.2.1" in cmp_mssp
+    assert "PCI-DSS 4.0.1: 6.3" in cmp_mssp
 
 
 def test_mssp_remediation_details_and_why_inconclusive_cards(tmp_path):
