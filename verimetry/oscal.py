@@ -18,6 +18,7 @@ def export_draft(packages):
         for ctrl in spec.get("oscal_controls", ["au-12"]):
             if ctrl not in controls:
                 controls.append(ctrl)
+        comp_refs = r.get("compliance_refs") or test.get("compliance_refs") or spec.get("compliance_refs") or []
         props = [
             {"name": "test-id", "value": test_id, "ns": VERIMETRY_OSCAL_NS},
             {"name": "verimetry-verdict", "value": r["verdict"], "ns": VERIMETRY_OSCAL_NS},
@@ -26,9 +27,14 @@ def export_draft(packages):
             {"name": "receipt-sha256", "value": payload_sha, "ns": VERIMETRY_OSCAL_NS},
             {"name": "signer-keyid", "value": keyid, "ns": VERIMETRY_OSCAL_NS},
         ]
+        if comp_refs:
+            props.append({"name": "compliance-refs", "value": " | ".join(str(c) for c in comp_refs), "ns": VERIMETRY_OSCAL_NS})
         host_fp = (r.get("target") or {}).get("host_fingerprint_sha256")
         if host_fp:
             props.append({"name": "host-fingerprint-sha256", "value": host_fp, "ns": VERIMETRY_OSCAL_NS})
+        client_val = (r.get("target") or {}).get("client")
+        if client_val:
+            props.append({"name": "client", "value": str(client_val), "ns": VERIMETRY_OSCAL_NS})
         if test.get("mitre_attack"):
             props.append({"name": "mitre-attack", "value": test["mitre_attack"], "ns": VERIMETRY_OSCAL_NS})
         title_prefix = test.get("title") or "Canary"

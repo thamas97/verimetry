@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 from . import __version__
+from .core import TEST_SPECS, sanitize_client_label
 from .receipts import extract_unverified_receipt
 from .compare import bps_to_pct_str
 
@@ -554,6 +555,188 @@ footer {
   outline: none;
 }
 .mitre-link .ext { font-size: 10px; opacity: 0.85; }
+.compliance-links { display: inline-flex; flex-wrap: wrap; gap: 5px; align-items: center; vertical-align: middle; margin-top: 4px; }
+.compliance-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1.35;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+}
+.compliance-pill.pci {
+  background: var(--accent-soft);
+  border-color: rgba(99, 102, 241, 0.42);
+  color: var(--accent);
+}
+.compliance-pill.soc2 {
+  background: var(--pass-soft);
+  border-color: var(--pass-border);
+  color: var(--pass);
+}
+.client-tag {
+  background: var(--accent-soft);
+  border-color: rgba(99, 102, 241, 0.42);
+  color: var(--text);
+  font-weight: 700;
+}
+.client-banner {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0 4px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  background: var(--accent-soft);
+  border: 1px solid rgba(99, 102, 241, 0.35);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+details.remediation-drawer {
+  margin-top: 8px;
+  border-color: var(--fail-border);
+}
+details.remediation-drawer summary {
+  color: var(--fail);
+  background: var(--fail-soft);
+}
+.remediation-body {
+  padding: 12px;
+  background: var(--bg-card);
+}
+.remediation-gpo {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-bottom: 6px;
+}
+.why-inconclusive-card {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--inc-soft);
+  border: 1px solid var(--inc-border);
+  border-left: 3px solid var(--inc);
+}
+.why-inc-title {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--inc);
+  margin-bottom: 4px;
+}
+.why-inc-note {
+  font-weight: 600;
+  opacity: 0.9;
+}
+.why-inc-body {
+  font-size: 12.5px;
+  color: var(--text);
+}
+.footer-crypto {
+  word-break: break-all;
+}
+@page {
+  size: letter portrait;
+  margin: 10mm 12mm 14mm 12mm;
+}
+@media print {
+  :root, [data-theme="dark"], [data-theme="light"] {
+    color-scheme: light;
+    --bg: #ffffff;
+    --bg-elev: #ffffff;
+    --bg-card: #ffffff;
+    --bg-subtle: #f8fafc;
+    --bg-code: #f1f5f9;
+    --border: #cbd5e1;
+    --border-strong: #94a3b8;
+    --text: #0f172a;
+    --text-muted: #334155;
+    --text-dim: #475569;
+    --shadow: none;
+  }
+  *, *::before, *::after {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    font-size: 11px !important;
+    line-height: 1.35 !important;
+  }
+  .topbar {
+    position: static !important;
+    padding: 6px 0 8px !important;
+    border-bottom: 1px solid #cbd5e1 !important;
+  }
+  .topbar-inner { max-width: 100% !important; }
+  .controls-bar,
+  .role-switcher,
+  .theme-btn,
+  .copy-btn,
+  details.drawer,
+  .panel-mssp {
+    display: none !important;
+  }
+  .panel-customer {
+    display: block !important;
+  }
+  main {
+    max-width: 100% !important;
+    padding: 8px 0 28px !important;
+  }
+  .trust-hero {
+    padding: 12px 14px !important;
+    margin-bottom: 10px !important;
+  }
+  .trust-top { margin-bottom: 8px !important; gap: 10px !important; }
+  .trust-title h1 { font-size: 18px !important; margin: 3px 0 4px !important; }
+  .score-box { padding: 8px 12px !important; min-width: 165px !important; }
+  .score-box .score-num { font-size: 20px !important; }
+  .trust-meta { padding-top: 8px !important; gap: 6px !important; font-size: 10px !important; }
+  .kpi-strip {
+    grid-template-columns: repeat(5, 1fr) !important;
+    gap: 6px !important;
+    margin-bottom: 10px !important;
+  }
+  .kpi-card { padding: 8px 10px !important; }
+  .kpi-card .k-val { font-size: 14px !important; margin: 2px 0 !important; }
+  .kpi-card .k-sub { font-size: 9.5px !important; }
+  .section-hdr { margin: 8px 0 6px !important; }
+  .section-hdr h2 { font-size: 14px !important; }
+  .grid {
+    grid-template-columns: repeat(2, 1fr) !important;
+    gap: 8px !important;
+    margin-bottom: 10px !important;
+  }
+  .card {
+    padding: 8px 10px !important;
+    gap: 4px !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .card h2 { font-size: 12.5px !important; }
+  .card p, .impact-box, .biz-headline { font-size: 10px !important; }
+  .impact-box { padding: 6px 8px !important; }
+  .notice { padding: 8px 10px !important; margin-top: 8px !important; font-size: 10px !important; }
+  footer, footer.report-footer {
+    position: fixed;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    margin: 0 !important;
+    padding: 5px 12mm !important;
+    background: #ffffff !important;
+    border-top: 1px solid #cbd5e1 !important;
+    font-size: 8.5px !important;
+    color: #334155 !important;
+  }
+}
 """
 
 _INTERACTIVE_JS = """
@@ -625,6 +808,131 @@ def render_mitre_badges(mitre_value: str | None, include_prefix: bool = True) ->
     prefix = '<span class="mitre-label">MITRE</span> ' if include_prefix else ""
     joined = ' <span class="mitre-sep" style="color:#64748b">/</span> '.join(badges)
     return f'<span class="mitre-links">{prefix}{joined}</span>'
+
+
+def render_compliance_badges(compliance_refs: list[str] | tuple[str, ...] | None) -> str:
+    """Render compact PCI-DSS 4.0.1 and SOC 2 compliance control pills."""
+    if not compliance_refs:
+        return ""
+    pills = []
+    for ref in compliance_refs:
+        text = str(ref).strip()
+        if not text:
+            continue
+        upper = text.upper()
+        cls = "pci" if upper.startswith("PCI") else ("soc2" if "SOC 2" in upper or upper.startswith("SOC2") else "")
+        cls_attr = f"compliance-pill {cls}".strip()
+        pills.append(f'<span class="{cls_attr}">{escape(text)}</span>')
+    if not pills:
+        return ""
+    return f'<span class="compliance-links">{"".join(pills)}</span>'
+
+
+CHECK_REMEDIATION_GUIDANCE: dict[str, dict[str, str]] = {
+    "WIN-ETW-INTEGRITY": {
+        "gpo_path": "Computer Configuration > Windows Settings > Security Settings > System Services > Connected User Experiences and Telemetry (DiagTrack)",
+        "cmd": "sc.exe config DiagTrack start= auto && sc.exe start DiagTrack && logman query -ets",
+        "why_inconclusive": "Run elevated as Administrator to enumerate active ETW trace sessions (QueryAllTracesW / Get-EtwTraceSession); missing visibility never implies PASS.",
+    },
+    "WIN-KERNEL-PPL-HVCI": {
+        "gpo_path": "Computer Configuration > Administrative Templates > System > Device Guard > Turn On Virtualization Based Security (HVCI) & HKLM\\SYSTEM\\CurrentControlSet\\Control\\Lsa\\RunAsPPL",
+        "cmd": 'reg add "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Lsa" /v RunAsPPL /t REG_DWORD /d 1 /f && reg add "HKLM\\SYSTEM\\CurrentControlSet\\Control\\DeviceGuard\\Scenarios\\HypervisorEnforcedCodeIntegrity" /v Enabled /t REG_DWORD /d 1 /f',
+        "why_inconclusive": "Run elevated with WMI root\\Microsoft\\Windows\\DeviceGuard, LSA registry, and Microsoft-Windows-CodeIntegrity/Operational log read permissions; missing access is never treated as PASS.",
+    },
+    "WIN-XPROC-HANDLE": {
+        "gpo_path": "Computer Configuration > Windows Settings > Security Settings > Advanced Audit Policy Configuration > Object Access > Audit Handle Manipulation / Audit Kernel Object",
+        "cmd": 'auditpol /set /subcategory:"{0cce921f-69ae-11d9-bed3-505054503030}" /success:enable /failure:enable && auditpol /set /subcategory:"{0cce9223-69ae-11d9-bed3-505054503030}" /success:enable /failure:enable',
+        "why_inconclusive": "Run elevated to query advapi32!AuditQuerySystemPolicy and read Security Event 4656/4663; Audit Kernel Object / Handle Manipulation is disabled in policy or Security log access was denied.",
+    },
+    "WIN-LSA-SSP-AUDIT": {
+        "gpo_path": "Computer Configuration > Windows Settings > Security Settings > Advanced Audit Policy Configuration > Object Access > Audit Registry (+ SACL on HKLM\\SYSTEM\\CurrentControlSet\\Control\\Lsa)",
+        "cmd": 'auditpol /set /subcategory:"{0cce921e-69ae-11d9-bed3-505054503030}" /success:enable /failure:enable && powershell -Command "$acl=Get-Acl \'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa\' -Audit; $rule=New-Object System.Security.AccessControl.RegistryAuditRule(\'Everyone\',\'SetValue,CreateSubKey,Delete,ChangePermissions\',\'ContainerInherit,ObjectInherit\',\'None\',\'Success,Failure\'); $acl.AddAuditRule($rule); Set-Acl \'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa\' $acl"',
+        "why_inconclusive": "Run elevated with Administrator / SeSecurityPrivilege to inspect the HKLM\\...\\Control\\Lsa SACL and query advapi32!AuditQuerySystemPolicy (Audit Registry); missing privilege prevents verifying LSA audit coverage.",
+    },
+    "WIN-CMDLINE-WMI": {
+        "gpo_path": "Computer Configuration > Administrative Templates > System > Audit Process Creation > Include command line in process creation events + Advanced Audit Policy > Detailed Tracking > Audit Process Creation",
+        "cmd": 'auditpol /set /subcategory:"{0cce922b-69ae-11d9-bed3-505054503030}" /success:enable /failure:enable && reg add "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\Audit" /v ProcessCreationIncludeCmdLine_Enabled /t REG_DWORD /d 1 /f && wevtutil sl Microsoft-Windows-WMI-Activity/Operational /e:true',
+        "why_inconclusive": "Run elevated to query advapi32!AuditQuerySystemPolicy and read Security Event 4688; Audit Process Creation / ProcessCreationIncludeCmdLine_Enabled prerequisite is not enabled or Security log access was denied.",
+    },
+    "WIN-4688-CANARY": {
+        "gpo_path": "Computer Configuration > Windows Settings > Security Settings > Advanced Audit Policy Configuration > Detailed Tracking > Audit Process Creation",
+        "cmd": 'auditpol /set /subcategory:"{0cce922b-69ae-11d9-bed3-505054503030}" /success:enable /failure:enable',
+        "why_inconclusive": "Run elevated to query advapi32!AuditQuerySystemPolicy and read the Security Event Log; Audit Process Creation policy is not verified enabled or the Security log query was truncated.",
+    },
+    "WIN-T1685-001-EDR-MINIFILTER": {
+        "gpo_path": "Computer Configuration > Administrative Templates > Windows Components > Microsoft Defender Antivirus > Turn on Tamper Protection (or vendor EDR SCM DACL hardening)",
+        "cmd": "fltmc load WdFilter && Set-MpPreference -DisableTamperProtection $false",
+        "why_inconclusive": "Run elevated with Administrator / SeDebugPrivilege so OpenSCManagerW DACL inspection and FilterFindFirst / fltmc altitude enumeration do not fail with ERROR_ACCESS_DENIED.",
+    },
+    "WIN-T1685-002-CLOUD-LOG": {
+        "gpo_path": "Computer Configuration > Administrative Templates > Windows Components > Event Forwarding / Azure Monitor Agent / SIEM Forwarder Sink Policy",
+        "cmd": "wevtutil gli ForwardedEvents && Get-Service AzureMonitorAgent,HealthService,wecsvc -ErrorAction SilentlyContinue",
+        "why_inconclusive": "Ensure a cloud log forwarder is configured and outbound HTTPS/API access is reachable within the verification window (or re-run after async SIEM ingestion SLA completes).",
+    },
+    "WIN-T1685-003-ETW-SYSCALL": {
+        "gpo_path": "Computer Configuration > Windows Settings > Security Settings > Advanced Audit Policy Configuration > Detailed Tracking > Audit Process Creation + PowerShell Script Block Logging",
+        "cmd": 'auditpol /set /subcategory:"{0cce922b-69ae-11d9-bed3-505054503030}" /success:enable /failure:enable && wevtutil sl Microsoft-Windows-PowerShell/Operational /e:true',
+        "why_inconclusive": "Run elevated to query advapi32!AuditQuerySystemPolicy and enumerate QueryAllTracesW ETW autologgers; VBS memory protections or unsigned hook inspection barriers prevented full ntdll verification.",
+    },
+    "WIN-T1685-004-FIREWALL-WFP": {
+        "gpo_path": "Computer Configuration > Windows Settings > Security Settings > Windows Defender Firewall with Advanced Security > Firewall Properties & Logging",
+        "cmd": "netsh advfirewall set allprofiles state on && netsh advfirewall set allprofiles logging droppedconnections enable",
+        "why_inconclusive": "Run elevated to enumerate Windows Filtering Platform (FwpmFilterEnum0) rules directly; split-tunnel VPN/proxy callouts or third-party firewall management obscure native Windows Firewall attribution.",
+    },
+    "WIN-T1685-005-USN-EVTX": {
+        "gpo_path": "Computer Configuration > Windows Settings > Security Settings > Event Log (Security/Sysmon retention) & NTFS volume C: USN Change Journal",
+        "cmd": "fsutil usn createjournal m=33554432 a=4194304 C: && Get-WinEvent -FilterHashtable @{LogName='Security';Id=1102} -MaxEvents 5",
+        "why_inconclusive": "Run elevated as Administrator on a read-write NTFS volume so FSCTL_QUERY_USN_JOURNAL and Security/Sysmon .evtx channel metadata can be read.",
+    },
+    "WIN-T1685-006-VBS-VTL1-BCD": {
+        "gpo_path": "Computer Configuration > Administrative Templates > System > Device Guard > Turn On Virtualization Based Security (UEFI Secure Boot + BCD hypervisorlaunchtype=auto)",
+        "cmd": 'bcdedit /set hypervisorlaunchtype auto && reg add "HKLM\\SYSTEM\\CurrentControlSet\\Control\\DeviceGuard" /v EnableVirtualizationBasedSecurity /t REG_DWORD /d 1 /f',
+        "why_inconclusive": "Run elevated on a UEFI host with exposed hardware virtualization (VT-x/AMD-V) so BcdOpenSystemStore / bcdedit and Win32_DeviceGuard VTL 1 state can be inspected.",
+    },
+    "WIN-T1685-007-SAFEBOOT-BCD": {
+        "gpo_path": "Active BCD {current} Boot Entry & HKLM\\SYSTEM\\CurrentControlSet\\Control\\SafeBoot\\Minimal / Network",
+        "cmd": "bcdedit /deletevalue {current} safeboot",
+        "why_inconclusive": "Run elevated on an unlocked BitLocker volume so the active BCD {current} store and HKLM\\...\\Control\\SafeBoot registry hive can be read cleanly.",
+    },
+}
+
+
+def render_mssp_guidance_block(test_id: str, verdict: str, fallback_cmd: str = "") -> str:
+    """Render collapsed Remediation <details> on FAIL, Why Inconclusive callout on INCONCLUSIVE, or query on PASS."""
+    g = CHECK_REMEDIATION_GUIDANCE.get(test_id, {})
+    v = str(verdict or "").upper()
+    if v == "FAIL":
+        gpo_path = escape(g.get("gpo_path") or "Apply baseline Windows audit/hardening GPO via Group Policy or Intune")
+        cmd_raw = g.get("cmd") or fallback_cmd or "python -m verimetry assess --out .\\evidence-elevated"
+        cmd_html = escape(cmd_raw)
+        cmd_js = escape(json.dumps(cmd_raw))
+        return (
+            f'<details class="drawer remediation-drawer">'
+            f'<summary>Remediation</summary>'
+            f'<div class="remediation-body">'
+            f'<div class="remediation-gpo"><b>GPO / Registry Path:</b> <code class="mono">{gpo_path}</code></div>'
+            f'<div class="cmd-box"><code class="mono">{cmd_html}</code>'
+            f'<button type="button" class="copy-btn" onclick=\'copyVerimetryText(this, {cmd_js})\'>Copy</button></div>'
+            f'</div></details>'
+        )
+    if v == "INCONCLUSIVE":
+        why_text = escape(
+            g.get("why_inconclusive")
+            or "Missing Administrator privilege, audit policy precondition, or event log ACL prevented deterministic verification; never interpret INCONCLUSIVE as PASS."
+        )
+        return (
+            f'<div class="why-inconclusive-card">'
+            f'<div class="why-inc-title">Why Inconclusive <span class="why-inc-note">(Missing Precondition — Never Treat as PASS)</span></div>'
+            f'<div class="why-inc-body">{why_text}</div>'
+            f'</div>'
+        )
+    cmd_raw = fallback_cmd or g.get("cmd") or "python -m verimetry assess --out .\\evidence-elevated"
+    cmd_html = escape(cmd_raw)
+    cmd_js = escape(json.dumps(cmd_raw))
+    return (
+        f'<div class="cmd-box"><code class="mono">{cmd_html}</code>'
+        f'<button type="button" class="copy-btn" onclick=\'copyVerimetryText(this, {cmd_js})\'>Copy</button></div>'
+    )
 
 
 def _check_playbook(test_id: str, verdict: str, rationale: str) -> dict[str, str]:
@@ -903,9 +1211,10 @@ def _check_playbook(test_id: str, verdict: str, rationale: str) -> dict[str, str
     }
 
 
-def build_report(packages, output, persona="both"):
+def build_report(packages, output, persona="both", client=None):
     """Build static OpenRouter-inspired HTML report with Customer View and MSSP Operations View."""
     persona = _normalize_persona(persona)
+    resolved_client = sanitize_client_label(client)
     counts = {"PASS": 0, "FAIL": 0, "INCONCLUSIVE": 0}
     customer_cards = []
     mssp_rows = []
@@ -918,7 +1227,10 @@ def build_report(packages, output, persona="both"):
         r, payload_sha, keyid, payload_type = extract_unverified_receipt(p)
         verdict = r["verdict"]
         counts[verdict] = counts.get(verdict, 0) + 1
-        target_raw = r["target"]["host"]
+        target_meta = r.get("target") or {}
+        target_raw = target_meta.get("host", "Local Host")
+        if resolved_client is None and target_meta.get("client"):
+            resolved_client = sanitize_client_label(target_meta.get("client"))
         if target_raw not in hosts:
             hosts.append(target_raw)
         if r.get("created_at"):
@@ -943,19 +1255,27 @@ def build_report(packages, output, persona="both"):
         title = escape(test.get("title") or target_raw)
         mitre = test.get("mitre_attack")
         badge = f' · {render_mitre_badges(mitre)}' if mitre else ""
+        comp_refs = (
+            r.get("compliance_refs")
+            or test.get("compliance_refs")
+            or TEST_SPECS.get(test_id_raw, {}).get("compliance_refs")
+            or []
+        )
+        comp_html = render_compliance_badges(comp_refs)
+        comp_row_html = f'<div style="margin-top:4px">{comp_html}</div>' if comp_html else ""
         host_line = f'<div class="mono" style="font-size:12px;color:var(--text-dim)">Host: {target}</div>' if test.get("title") else ""
 
         pb = _check_playbook(test_id_raw, verdict, r.get("rationale", ""))
         biz_headline = escape(pb["headline"])
         biz_customer = escape(pb["customer"])
         mssp_blocker = escape(pb["blocker"])
-        mssp_cmd = escape(pb["cmd"])
-        mssp_cmd_js = escape(json.dumps(pb["cmd"]))
+        guidance_html = render_mssp_guidance_block(test_id_raw, verdict, fallback_cmd=pb["cmd"])
         raw_obs_json = escape(json.dumps(r.get("observation", {}), indent=2, ensure_ascii=False))
 
         customer_cards.append(
             f'<article class="card {verdict.lower()}">'
             f'<div class="eyebrow"><span>{mode}</span> · <span>{test_id}</span>{badge}</div>'
+            f'{comp_row_html}'
             f'<h2>{title}</h2>'
             f'{host_line}'
             f'<div><span class="pill {verdict.lower()}"><strong>{verdict}</strong></span></div>'
@@ -972,13 +1292,13 @@ def build_report(packages, output, persona="both"):
             f'<td><div class="mono" style="font-weight:800;color:var(--cyan)">{test_id}</div>'
             f'<div style="font-weight:700;margin:4px 0">{title}</div>'
             f'<div style="font-size:12px;color:var(--text-dim)">Rule: <code class="mono">{rule_ver}</code> · Host: {target}</div>'
-            f'<div style="margin-top:6px">{render_mitre_badges(mitre) if mitre else ""}</div></td>'
+            f'<div style="margin-top:6px">{render_mitre_badges(mitre) if mitre else ""}</div>'
+            f'{comp_row_html}</td>'
             f'<td><span class="pill {verdict.lower()}"><strong>{verdict}</strong></span>'
             f'<div style="font-size:13px;margin:8px 0;color:var(--text)">{rationale}</div>'
             f'<div class="mono" style="font-size:11px;color:var(--text-dim)">Codes: {reason_codes_str}<br>Receipt: {recid}<br>SHA-256: {sha_short}…<br>Signer: {fp_short}…</div></td>'
             f'<td><div style="font-size:13px;color:var(--text)"><b>Root-Cause / Gate Evaluation:</b> {mssp_blocker}</div>'
-            f'<div class="cmd-box"><code class="mono">{mssp_cmd}</code>'
-            f'<button type="button" class="copy-btn" onclick=\'copyVerimetryText(this, {mssp_cmd_js})\'>Copy</button></div>'
+            f'{guidance_html}'
             f'<details class="drawer"><summary>Full Collector Payload (JSON)</summary><pre>{raw_obs_json}</pre></details></td>'
             f'</tr>'
         )
@@ -993,10 +1313,16 @@ def build_report(packages, output, persona="both"):
     verify_cmd = f"python -m verimetry verify --receipt .\\receipt-etw-integrity.json --public .\\signer.pub.pem"
     verify_proof_js = escape(json.dumps(f"{verify_cmd} # SHA-256: {first_sha}"))
 
+    client_html = escape(resolved_client) if resolved_client else ""
+    page_title = f"Verimetry | {client_html} — Assurance Review" if client_html else "Verimetry | Assurance Review"
+    client_tag = f'<span class="brand-tag client-tag">Client: {client_html}</span>' if client_html else ""
+    client_banner = f'<div class="client-banner">Assessment Target / Client: <strong>{client_html}</strong></div>' if client_html else ""
+    client_chip = f'<span class="meta-chip"><b>Client:</b> <span class="mono">{client_html}</span></span>' if client_html else ""
+
     cust_checked = "checked" if persona in ("both", "customer") else ""
     mssp_checked = "checked" if persona == "mssp" else ""
 
-    markup = f'''<!doctype html><html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Verimetry | Assurance Review</title><style>{_OPENROUTER_DESIGN_CSS}</style></head><body>
+    markup = f'''<!doctype html><html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{page_title}</title><style>{_OPENROUTER_DESIGN_CSS}</style></head><body>
 <input class="view-radio" type="radio" name="role_view" id="role-customer" {cust_checked}>
 <input class="view-radio" type="radio" name="role_view" id="role-mssp" {mssp_checked}>
 <header class="topbar">
@@ -1005,6 +1331,7 @@ def build_report(packages, output, persona="both"):
       <span class="brand-dot"></span>
       <span class="brand-name">VERIMETRY</span>
       <span class="brand-tag mono">v{__version__} · DSSE Ed25519</span>
+      {client_tag}
     </div>
     <div class="controls-bar">
       <div class="role-switcher" role="tablist" aria-label="Role Switcher">
@@ -1020,6 +1347,7 @@ def build_report(packages, output, persona="both"):
     <div class="trust-top">
       <div class="trust-title">
         <div class="eyebrow">EVIDENCE BEFORE ASSURANCE · BOUNDED WINDOWS INTERNALS TELEMETRY</div>
+        {client_banner}
         <h1>Endpoint Telemetry &amp; Control Assurance</h1>
         <p>Reproducible, non-destructive Windows Internals canary checks. Missing visibility remains <b>INCONCLUSIVE</b> and is never fabricated into a failure.</p>
       </div>
@@ -1036,6 +1364,7 @@ def build_report(packages, output, persona="both"):
     </div>
     <div class="trust-meta">
       <span class="sig-badge">&#10003; Ed25519 Verified Offline</span>
+      {client_chip}
       <span class="meta-chip"><b>Host:</b> <span class="mono">{host_summary}</span></span>
       <span class="meta-chip"><b>Assessed (UTC):</b> <span class="mono">{ts_summary}</span></span>
       <span class="meta-chip"><b>Signer SHA-256:</b> <span class="mono">{escape(first_fp[:18] or 'local')}…</span></span>
@@ -1083,7 +1412,7 @@ def build_report(packages, output, persona="both"):
       <table>
         <thead>
           <tr>
-            <th style="width:25%">Check, Rule &amp; MITRE ATT&amp;CK</th>
+            <th style="width:25%">Check, Rule, MITRE &amp; Compliance</th>
             <th style="width:28%">Deterministic Verdict &amp; Chain of Custody</th>
             <th style="width:47%">Engineering Blocker &amp; Copyable Remediation</th>
           </tr>
@@ -1094,9 +1423,9 @@ def build_report(packages, output, persona="both"):
   </section>
 
   <div class="notice"><b>Verification boundary</b><p style="margin:6px 0 0">Every result is limited to the recorded test conditions. A signature protects receipt integrity, not sensor independence. Synthetic observations are clearly marked and must not be presented as live host evidence. Independently verify exported JSON with the separately distributed trusted public key.</p></div>
-  <footer>
-    <span>Local-only output · Zero external assets · Air-gapped ready</span>
-    <span class="mono">Verimetry {__version__} · Apache-2.0</span>
+  <footer class="report-footer">
+    <span>Local-only output · Zero external assets · Air-gapped ready · Verimetry {__version__} (Apache-2.0)</span>
+    <span class="mono footer-crypto">Ed25519 Public Key Fingerprint: {escape(first_fp or 'n/a')} · Receipt SHA-256: {escape(first_sha or 'unsigned')}</span>
   </footer>
 </main>
 {_INTERACTIVE_JS}
@@ -1105,9 +1434,10 @@ def build_report(packages, output, persona="both"):
     Path(output).write_text(markup, encoding="utf-8")
 
 
-def build_inventory_report(inventory, output, persona="both"):
+def build_inventory_report(inventory, output, persona="both", client=None):
     """Create offline plain-English (Customer View) and technical (MSSP Operations View) tabs from observed Windows data only."""
     persona = _normalize_persona(persona)
+    resolved_client = sanitize_client_label(client)
     sections = inventory.get('sections') or {}
 
     def read(name):
@@ -1253,10 +1583,16 @@ def build_inventory_report(inventory, output, persona="both"):
     observed_count = sum(1 for k in ('os', 'defender', 'firewall', 'hotfixes', 'audit_process_creation') if read(k) is not None)
     obs_pct = round((observed_count / 5.0) * 100.0, 1)
 
+    client_html = escape(resolved_client) if resolved_client else ""
+    page_title = f"Verimetry | {client_html} — My Windows Security" if client_html else "Verimetry | My Windows Security"
+    client_tag = f'<span class="brand-tag client-tag">Client: {client_html}</span>' if client_html else ""
+    client_banner = f'<div class="client-banner">Assessment Target / Client: <strong>{client_html}</strong></div>' if client_html else ""
+    client_chip = f'<span class="meta-chip"><b>Client:</b> <span class="mono">{client_html}</span></span>' if client_html else ""
+
     plain_checked = "checked" if persona in ("both", "customer") else ""
     tech_checked = "checked" if persona == "mssp" else ""
 
-    html = f'''<!doctype html><html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Verimetry | My Windows Security</title>
+    html = f'''<!doctype html><html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{page_title}</title>
 <style>{_OPENROUTER_DESIGN_CSS}</style></head><body>
 <input class="view-radio" type="radio" name="view" id="plain" {plain_checked}>
 <input class="view-radio" type="radio" name="view" id="technical" {tech_checked}>
@@ -1266,6 +1602,7 @@ def build_inventory_report(inventory, output, persona="both"):
       <span class="brand-dot"></span>
       <span class="brand-name">VERIMETRY</span>
       <span class="brand-tag mono">Host Inventory · v{__version__}</span>
+      {client_tag}
     </div>
     <div class="controls-bar">
       <div class="role-switcher" role="tablist" aria-label="Report view">
@@ -1281,6 +1618,7 @@ def build_inventory_report(inventory, output, persona="both"):
     <div class="trust-top">
       <div class="trust-title">
         <div class="eyebrow">VERIMETRY / LOCAL WINDOWS INVENTORY</div>
+        {client_banner}
         <h1>Understand your Windows security settings</h1>
         <p>Read-only observations from the machine being inspected, explained without technical jargon. Missing readings remain unknown and are never converted into failures.</p>
       </div>
@@ -1291,6 +1629,7 @@ def build_inventory_report(inventory, output, persona="both"):
       </div>
     </div>
     <div class="trust-meta">
+      {client_chip}
       <span class="meta-chip"><b>Collection Status:</b> <span class="mono">{status}</span></span>
       <span class="meta-chip"><b>Collected (UTC):</b> <span class="mono">{stamp}</span></span>
     </div>
@@ -1336,17 +1675,19 @@ def build_inventory_report(inventory, output, persona="both"):
     Path(output).write_text(html, encoding='utf-8')
 
 
-def build_comparison_report(signed_package, output, persona="both"):
+def build_comparison_report(signed_package, output, persona="both", client=None):
     """Build a static, self-contained HTML comparison report with Customer View and MSSP Operations View."""
     persona = _normalize_persona(persona)
     receipt, payload_sha, keyid, payload_type = extract_unverified_receipt(signed_package)
     obs = receipt.get("observation") or {}
     metrics = obs.get("metrics") or {}
     transitions = obs.get("transitions") or []
+    target_meta = receipt.get("target") or {}
+    resolved_client = sanitize_client_label(client) or sanitize_client_label(target_meta.get("client"))
 
     overall_verdict = escape(str(receipt.get("verdict", "INCONCLUSIVE")))
     overall_rationale = escape(str(receipt.get("rationale", "")))
-    host = escape(str((receipt.get("target") or {}).get("host", "Unknown")))
+    host = escape(str(target_meta.get("host", "Unknown")))
     before_dir = escape(str(obs.get("before_directory", "before")))
     after_dir = escape(str(obs.get("after_directory", "after")))
     rec_id = escape(str(receipt.get("receipt_id", "")))
@@ -1402,6 +1743,9 @@ def build_comparison_report(signed_package, output, persona="both"):
         title = escape(str(item.get("title", "")))
         mitre_raw = str(item.get("mitre_attack", ""))
         mitre_html = render_mitre_badges(mitre_raw)
+        comp_refs = item.get("compliance_refs") or TEST_SPECS.get(tid_raw, {}).get("compliance_refs") or []
+        comp_html = render_compliance_badges(comp_refs)
+        comp_row_html = f'<div style="margin-top:4px">{comp_html}</div>' if comp_html else ""
         bv = escape(str(item.get("before_verdict", "")))
         av_raw = str(item.get("after_verdict", "INCONCLUSIVE"))
         av = escape(av_raw)
@@ -1418,12 +1762,12 @@ def build_comparison_report(signed_package, output, persona="both"):
 
         pb = _check_playbook(tid_raw, av_raw, str(item.get("after_rationale", "")))
         biz_headline = escape(pb["headline"])
-        mssp_cmd = escape(pb["cmd"])
-        mssp_cmd_js = escape(json.dumps(pb["cmd"]))
+        guidance_html = render_mssp_guidance_block(tid_raw, av_raw, fallback_cmd=pb["cmd"])
 
         customer_cards.append(
             f'<article class="card {av_raw.lower()}">'
             f'<div class="eyebrow"><span>{tid}</span> · {mitre_html}</div>'
+            f'{comp_row_html}'
             f'<h2>{title}</h2>'
             f'<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">'
             f'<span class="pill {bv.lower()}">{bv}</span> <span style="color:var(--text-dim)">&rarr;</span> '
@@ -1442,7 +1786,8 @@ def build_comparison_report(signed_package, output, persona="both"):
             f'<tr>'
             f'<td><div class="mono" style="font-weight:800;color:var(--cyan)">{tid}</div>'
             f'<div style="font-weight:700;margin:4px 0">{title}</div>'
-            f'<div style="margin-top:6px">{mitre_html}</div></td>'
+            f'<div style="margin-top:6px">{mitre_html}</div>'
+            f'{comp_row_html}</td>'
             f'<td><span class="pill {bv.lower()}">{bv}</span>'
             f'<div style="font-size:12.5px;color:var(--text-muted);margin:8px 0">{b_rat}</div>'
             f'<div class="mono" style="font-size:11px;color:var(--text-dim)">SHA-256: {b_sha}…</div></td>'
@@ -1452,8 +1797,7 @@ def build_comparison_report(signed_package, output, persona="both"):
             f'<td><span class="tbadge {cls_style}">{cls_text}</span>'
             f'<div style="font-size:13px;margin:6px 0"><b>Customer / SOC Impact:</b> {impact}</div>'
             f'<div style="font-size:13px;margin:6px 0"><b>MSSP Next Action:</b> {action}</div>'
-            f'<div class="cmd-box"><code class="mono">{mssp_cmd}</code>'
-            f'<button type="button" class="copy-btn" onclick=\'copyVerimetryText(this, {mssp_cmd_js})\'>Copy</button></div></td>'
+            f'{guidance_html}</td>'
             f'</tr>'
         )
 
@@ -1462,6 +1806,12 @@ def build_comparison_report(signed_package, output, persona="both"):
     verify_cmd = f"python -m verimetry verify --receipt .\\evidence-comparison\\comparison-receipt.json --public .\\verimetry_private.pub.pem # SHA-256: {rec_sha}"
     verify_cmd_js = escape(json.dumps(verify_cmd))
 
+    client_html = escape(resolved_client) if resolved_client else ""
+    page_title = f"Verimetry | {client_html} — Multi-Run Assurance Comparison" if client_html else "Verimetry | Multi-Run Assurance Comparison"
+    client_tag = f'<span class="brand-tag client-tag">Client: {client_html}</span>' if client_html else ""
+    client_banner = f'<div class="client-banner">Assessment Target / Client: <strong>{client_html}</strong></div>' if client_html else ""
+    client_chip = f'<span class="meta-chip"><b>Client:</b> <span class="mono">{client_html}</span></span>' if client_html else ""
+
     cust_checked = "checked" if persona in ("both", "customer") else ""
     mssp_checked = "checked" if persona == "mssp" else ""
 
@@ -1469,7 +1819,7 @@ def build_comparison_report(signed_package, output, persona="both"):
     fail_after_pct = round((int(metrics.get("after_fail_count", 0) or 0) / max(total, 1)) * 100.0, 1)
     inc_after_pct = round((int(metrics.get("after_inconclusive_count", 0) or 0) / max(total, 1)) * 100.0, 1)
 
-    html = f'''<!doctype html><html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Verimetry | Multi-Run Assurance Comparison</title>
+    html = f'''<!doctype html><html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{page_title}</title>
 <style>{_OPENROUTER_DESIGN_CSS}</style></head><body>
 <input class="view-radio" type="radio" name="role_view" id="role-customer" {cust_checked}>
 <input class="view-radio" type="radio" name="role_view" id="role-mssp" {mssp_checked}>
@@ -1479,6 +1829,7 @@ def build_comparison_report(signed_package, output, persona="both"):
       <span class="brand-dot"></span>
       <span class="brand-name">VERIMETRY</span>
       <span class="brand-tag mono">Multi-Run Delta · DSSE v1 · v{__version__}</span>
+      {client_tag}
     </div>
     <div class="controls-bar">
       <div class="role-switcher" role="tablist" aria-label="Role Switcher">
@@ -1494,6 +1845,7 @@ def build_comparison_report(signed_package, output, persona="both"):
     <div class="trust-top">
       <div class="trust-title">
         <div class="eyebrow">VERIMETRY / MULTI-RUN ASSURANCE DELTA</div>
+        {client_banner}
         <h1>Telemetry &amp; Control Assurance Comparison</h1>
         <p>{overall_rationale}</p>
       </div>
@@ -1510,6 +1862,7 @@ def build_comparison_report(signed_package, output, persona="both"):
     </div>
     <div class="trust-meta">
       <span class="sig-badge">&#10003; DSSE Ed25519 Verified Offline</span>
+      {client_chip}
       <span class="meta-chip"><b>Host:</b> <span class="mono">{host}</span></span>
       <span class="meta-chip"><b>Before:</b> <span class="mono">{before_dir} ({b_ts})</span></span>
       <span class="meta-chip"><b>After:</b> <span class="mono">{after_dir} ({a_ts})</span></span>
@@ -1567,7 +1920,7 @@ def build_comparison_report(signed_package, output, persona="both"):
       <table>
         <thead>
           <tr>
-            <th style="width:20%">Check &amp; MITRE ATT&amp;CK</th>
+            <th style="width:20%">Check, MITRE &amp; Compliance</th>
             <th style="width:21%">Before ({before_dir})</th>
             <th style="width:21%">After ({after_dir})</th>
             <th style="width:38%">Transition, Impact &amp; Copyable Remediation</th>
@@ -1586,9 +1939,9 @@ def build_comparison_report(signed_package, output, persona="both"):
     <p style="margin:6px 0 0">Every input DSSE receipt in <code class="mono">{before_dir}</code> and <code class="mono">{after_dir}</code> was independently verified (DSSE PAE Ed25519 signature, duplicate-key &amp; no-float guard, and deterministic verdict/reason_codes recomputation) before computing these metrics. Comparison Receipt ID: <code class="mono">{rec_id}</code> · Payload SHA-256: <code class="mono">{rec_sha}</code> · Signer KeyID: <code class="mono">{signer_fp}</code>.</p>
   </div>
 
-  <footer>
-    <span>Local-only output · Zero external assets · Independently verifiable via <code class="mono">verimetry verify</code></span>
-    <span class="mono">Verimetry {__version__} · Apache-2.0</span>
+  <footer class="report-footer">
+    <span>Local-only output · Zero external assets · Independently verifiable via <code class="mono">verimetry verify</code> · Verimetry {__version__} (Apache-2.0)</span>
+    <span class="mono footer-crypto">Ed25519 Public Key Fingerprint: {signer_fp or 'n/a'} · Receipt SHA-256: {rec_sha or 'unsigned'}</span>
   </footer>
 </main>
 {_INTERACTIVE_JS}
