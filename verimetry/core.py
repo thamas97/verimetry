@@ -4,6 +4,7 @@ import hashlib
 import json
 from datetime import datetime, timezone
 from uuid import uuid4
+from .mappings import CHECK_MAPPINGS, MITRE_TECHNIQUE_ID_RE
 
 from .attack import apply_attack_mapping
 
@@ -12,7 +13,7 @@ RECEIPT_SCHEMA_URN = "urn:verimetry:schema:receipt:v1"
 DSSE_RECEIPT_PAYLOAD_TYPE = "application/vnd.verimetry.receipt.v1+json"
 DSSE_COMPARE_PAYLOAD_TYPE = "application/vnd.verimetry.compare.v1+json"
 
-TEST_SPECS = {
+_BASE_TEST_SPECS = {
     "WIN-4688-CANARY": {
         "slug": "windows",
         "rule_version": RULE_VERSION,
@@ -132,6 +133,15 @@ TEST_SPECS = {
         "oscal_controls": ["cm-7", "si-7", "ac-3"],
         "consolidated_parent_check": "WIN-KERNEL-PPL-HVCI",
     },
+}
+
+TEST_SPECS = {
+    cid: {
+        **spec,
+        "mitre_attack": CHECK_MAPPINGS[cid].mitre_attack_str,
+        "compliance_refs": list(CHECK_MAPPINGS[cid].compliance_refs),
+    }
+    for cid, spec in _BASE_TEST_SPECS.items()
 }
 
 WINDOWS_INTERNALS_CHECK_IDS = (
@@ -916,6 +926,8 @@ _DECIDERS = {
     "WIN-T1685-007-SAFEBOOT-BCD": _decide_t1685_007_safeboot_bcd,
 }
 
+ALL_REGISTERED_CHECK_IDS = tuple(_DECIDERS.keys())
+
 
 def decide_detailed(observation, test_id="WIN-4688-CANARY"):
     """Evidence gates precede any positive/negative assertion; returns (verdict, sorted_reason_codes, rationale)."""
@@ -933,6 +945,19 @@ def decide(observation, test_id="WIN-4688-CANARY"):
     return verdict, rationale
 
 
+def sanitize_client_label(client: str | None) -> str | None:
+    """Normalize an optional white-label client/target string without modifying printable content."""
+    if client is None:
+        return None
+    raw = str(client)
+    cleaned = "".join(" " if (ord(ch) < 32 or ord(ch) == 127) else ch for ch in raw)
+    collapsed = " ".join(cleaned.split())
+    if not collapsed:
+        return None
+    truncated = collapsed[:120].strip()
+    return truncated or None
+
+
 def make_receipt(
     host,
     observation,
@@ -940,17 +965,22 @@ def make_receipt(
     test_id="WIN-4688-CANARY",
     host_fingerprint_sha256=None,
     challenge_nonce=None,
+    client=None,
 ):
     if test_id not in TEST_SPECS:
         raise ValueError(f"Unsupported test_id: {test_id}")
     assert_no_floats(observation, path="$.observation")
     spec = TEST_SPECS[test_id]
+    mapping = CHECK_MAPPINGS[test_id]
     verdict, reason_codes, rationale = decide_detailed(observation, test_id=test_id)
+    comp_refs = list(mapping.compliance_refs)
+    structured_mitre = mapping.to_receipt_mitre()
     test_meta = {
         "id": test_id,
         "rule_version": spec["rule_version"],
         "objective": spec["objective"],
         "control_reference": spec["control_reference"],
+        "compliance_refs": comp_refs,
     }
     if test_id != "WIN-4688-CANARY":
         test_meta["title"] = spec["title"]
@@ -971,12 +1001,17 @@ def make_receipt(
         "host_fingerprint_sha256": host_fingerprint_sha256,
         "challenge_nonce": challenge_nonce,
     }
+    clean_client = sanitize_client_label(client)
+    if clean_client is not None:
+        target_meta["client"] = clean_client
     return {
         "schema": RECEIPT_SCHEMA_URN,
         "receipt_id": str(uuid4()),
         "created_at": utc_now(),
         "test": test_meta,
         "target": target_meta,
+        "mitre_attack": structured_mitre,
+        "compliance_refs": comp_refs,
         "observation": observation,
         "verdict": verdict,
         "reason_codes": reason_codes,
@@ -1008,6 +1043,34 @@ def validate_receipt(receipt):
     observation = receipt.get("observation")
     if not isinstance(observation, dict):
         return False, "INVALID_OBSERVATION: Missing or non-object observation payload"
+    top_mitre = receipt.get("mitre_attack")
+    if top_mitre is not None:
+        if (
+            not isinstance(top_mitre, dict)
+            or not isinstance(top_mitre.get("tactic"), str)
+            or not top_mitre["tactic"].strip()
+            or not isinstance(top_mitre.get("techniques"), list)
+            or not top_mitre["techniques"]
+        ):
+            return False, "INVALID_MITRE_METADATA: mitre_attack must contain tactic and non-empty techniques list"
+        for tech in top_mitre["techniques"]:
+            if (
+                not isinstance(tech, dict)
+                or not isinstance(tech.get("id"), str)
+                or not MITRE_TECHNIQUE_ID_RE.match(tech["id"])
+                or not isinstance(tech.get("name"), str)
+                or not tech["name"].strip()
+            ):
+                return False, "INVALID_MITRE_METADATA: Each technique must contain valid MITRE id and name"
+    top_comp = receipt.get("compliance_refs")
+    if top_comp is not None and (not isinstance(top_comp, list) or not all(isinstance(c, str) for c in top_comp)):
+        return False, "INVALID_COMPLIANCE_REFS: compliance_refs must be a list of strings"
+    test_comp = test.get("compliance_refs")
+    if test_comp is not None and (not isinstance(test_comp, list) or not all(isinstance(c, str) for c in test_comp)):
+        return False, "INVALID_COMPLIANCE_REFS: test.compliance_refs must be a list of strings"
+    client_label = target.get("client")
+    if client_label is not None and not isinstance(client_label, str):
+        return False, "INVALID_CLIENT_LABEL: target.client must be a string"
     test_id = test.get("id")
     spec = TEST_SPECS.get(test_id)
     if spec is None:

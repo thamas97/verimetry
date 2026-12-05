@@ -301,11 +301,13 @@ jobs:
 >
 > Most security checks are binary (`PASS`/`FAIL`), which means missing privileges or a blinded ETW session quietly turn into a false green or a noisy false failure.
 >
-> I just released **Verimetry v1.0.0** (Apache-2.0, zero drivers, read-only, single dependency `cryptography`)—a local-first Windows Internals telemetry verifier built on strict three-valued logic (`PASS` / `FAIL` / `INCONCLUSIVE`), `advapi32!AuditQuerySystemPolicy` (no English-only `auditpol` parsing), and DSSE v1 Ed25519 receipts.
+> I just released **Verimetry v1.0.1** (Apache-2.0, zero drivers, read-only, single dependency `cryptography`)—a local-first Windows Internals telemetry verifier built on strict three-valued logic (`PASS` / `FAIL` / `INCONCLUSIVE`), `advapi32!AuditQuerySystemPolicy` (no English-only `auditpol` parsing), and DSSE v1 Ed25519 receipts.
+>
+> **Install:** `pip install verimetry`, then `python -m verimetry gui` (1-click GUI, stdlib only) or use the CLI flow in the README.
 >
 > **I want to stress-test it against real Windows quirks** (non-English locales, third-party EDRs, nested VMs, Server 2022/2025):
 > 1. Run it non-elevated first → verify it gates to `INCONCLUSIVE` instead of faking `FAIL`.
 > 2. Run it elevated on a test VM → run `verimetry compare` to see what real gaps it surfaces.
 > 3. Drop your verdict counts or whatever broke in the pinned GitHub issue: https://github.com/thamas97/verimetry/issues/1
 >
-> Repo & `v1.0.0` release: https://github.com/thamas97/verimetry
+> Repo & `v1.0.1` release (`pip install verimetry`): https://github.com/thamas97/verimetry

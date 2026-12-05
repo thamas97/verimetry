@@ -24,7 +24,7 @@ def save_json(path, value):
     Path(path).write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
-def generate(out, key, live=False, window=4, checks=None, suite="classic", persona="both", nonce=None):
+def generate(out, key, live=False, window=4, checks=None, suite="classic", persona="both", nonce=None, client=None):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     if key is None:
@@ -41,7 +41,7 @@ def generate(out, key, live=False, window=4, checks=None, suite="classic", perso
         from .windows import run_all_internals_checks, collect_host_fingerprint
         inventory = collect()
         save_json(out / "windows-inventory.json", inventory)
-        build_inventory_report(inventory, out / "inventory-report.html", persona=persona)
+        build_inventory_report(inventory, out / "inventory-report.html", persona=persona, client=client)
         selected = [c.strip() for c in checks.split(",") if c.strip()] if isinstance(checks, str) and checks else checks
         host = platform.node()
         host_fp = collect_host_fingerprint()
@@ -56,6 +56,7 @@ def generate(out, key, live=False, window=4, checks=None, suite="classic", perso
                     test_id=test_id,
                     host_fingerprint_sha256=host_fp,
                     challenge_nonce=nonce,
+                    client=client,
                 ),
             ))
     elif suite == "internals":
@@ -71,6 +72,7 @@ def generate(out, key, live=False, window=4, checks=None, suite="classic", perso
                     test_id=tid,
                     host_fingerprint_sha256=synth_fp,
                     challenge_nonce=nonce,
+                    client=client,
                 ),
             )
             for tid, out_state in zip(WINDOWS_INTERNALS_CHECK_IDS, outcomes)
@@ -88,6 +90,7 @@ def generate(out, key, live=False, window=4, checks=None, suite="classic", perso
                     test_id=tid,
                     host_fingerprint_sha256=synth_fp,
                     challenge_nonce=nonce,
+                    client=client,
                 ),
             )
             for tid, out_state in zip(T1685_ASSURANCE_CHECK_IDS, outcomes)
@@ -101,6 +104,7 @@ def generate(out, key, live=False, window=4, checks=None, suite="classic", perso
                     scenario_observation(name),
                     "synthetic",
                     challenge_nonce=nonce,
+                    client=client,
                 ),
             )
             for name in "ABC"
@@ -116,12 +120,12 @@ def generate(out, key, live=False, window=4, checks=None, suite="classic", perso
         mitre = receipt["test"].get("mitre_attack")
         prefix = f"[{test_id} | {mitre}] " if mitre else ""
         print(f"{prefix}{receipt['target']['host']}: {receipt['verdict']} — {receipt['rationale']}")
-    build_report(packs, out / "report.html", persona=persona)
+    build_report(packs, out / "report.html", persona=persona, client=client)
     save_json(out / "oscal-draft.json", export_draft(packs))
     print(f"\nSaved to {out.resolve()}\nOpen report.html locally; use 'verify' with a separately trusted public key.")
 
 
-def run_compare(before, after, out, key=None, public=None, before_public=None, after_public=None, persona="both", nonce=None):
+def run_compare(before, after, out, key=None, public=None, before_public=None, after_public=None, persona="both", nonce=None, client=None):
     out_dir = Path(out)
     out_dir.mkdir(parents=True, exist_ok=True)
     key_arg_provided = key is not None
@@ -149,6 +153,7 @@ def run_compare(before, after, out, key=None, public=None, before_public=None, a
             after_public=after_public,
             allow_dir_public_fallback=allow_fallback,
             challenge_nonce=nonce,
+            client=client,
         )
     except ValueError as exc:
         print(f"REJECTED: {exc}")
@@ -163,7 +168,7 @@ def run_compare(before, after, out, key=None, public=None, before_public=None, a
     rec_path = out_dir / "comparison-receipt.json"
     html_path = out_dir / "comparison-report.html"
     save_json(rec_path, signed_pack)
-    build_comparison_report(signed_pack, html_path, persona=persona)
+    build_comparison_report(signed_pack, html_path, persona=persona, client=client)
 
     obs = receipt["observation"]
     m = obs["metrics"]
@@ -206,6 +211,10 @@ def main(argv=None):
         p.add_argument("--key", help="Existing Ed25519 PEM signer key; otherwise generated in --out")
         p.add_argument("--nonce", help="Optional verifier-supplied challenge nonce for replay/freshness binding")
         p.add_argument(
+            "--client",
+            help="Optional client or assessment target label for white-label report header and receipt metadata",
+        )
+        p.add_argument(
             "--persona",
             choices=("customer", "mssp", "both"),
             default="both",
@@ -229,6 +238,10 @@ def main(argv=None):
     c.add_argument("--after-public", help="Optional public key override specifically for --after receipts")
     c.add_argument("--nonce", help="Optional verifier-supplied challenge nonce for comparison receipt freshness")
     c.add_argument(
+        "--client",
+        help="Optional client or assessment target label for white-label report header and receipt metadata",
+    )
+    c.add_argument(
         "--persona",
         choices=("customer", "mssp", "both"),
         default="both",
@@ -237,6 +250,10 @@ def main(argv=None):
     i = sub.add_parser("inspect", help="Read actual Windows security configuration without starting any processes")
     i.add_argument("--out", default="./verimetry-inventory.json")
     i.add_argument(
+        "--client",
+        help="Optional client or assessment target label for white-label report header",
+    )
+    i.add_argument(
         "--persona",
         choices=("customer", "mssp", "both"),
         default="both",
@@ -244,8 +261,11 @@ def main(argv=None):
     )
     k = sub.add_parser("keygen", help="Generate one Ed25519 private/public key pair")
     k.add_argument("--private", required=True)
-    g = sub.add_parser("gui", help="Launch zero-dependency native Tkinter GUI for the guided 3-step live test")
+    g = sub.add_parser("gui", help="Launch local browser-based Verimetry Control Plane UI (127.0.0.1, zero extra deps)")
     g.add_argument("--workdir", help="Working directory for evidence folders and signing keys (default: current directory)")
+    g.add_argument("--client", help="Optional initial customer / assessment target label")
+    g.add_argument("--mssp", help="Optional initial MSSP provider label (default: SecValMSSP)")
+    g.add_argument("--no-browser", action="store_true", help="Start the local server without automatically opening a browser tab")
     v = sub.add_parser("verify", help="Verify DSSE receipt against independently trusted public key")
     v.add_argument("--receipt", required=True)
     v.add_argument("--public", required=True)
@@ -262,6 +282,7 @@ def main(argv=None):
             suite=getattr(args, "suite", "classic"),
             persona=getattr(args, "persona", "both"),
             nonce=getattr(args, "nonce", None),
+            client=getattr(args, "client", None),
         )
     elif args.command == "compare":
         run_compare(
@@ -274,19 +295,32 @@ def main(argv=None):
             after_public=args.after_public,
             persona=getattr(args, "persona", "both"),
             nonce=getattr(args, "nonce", None),
+            client=getattr(args, "client", None),
         )
     elif args.command == "inspect":
         data = collect()
         save_json(args.out, data)
         friendly = Path(args.out).with_name("inventory-report.html")
-        build_inventory_report(data, friendly, persona=getattr(args, "persona", "both"))
+        build_inventory_report(
+            data,
+            friendly,
+            persona=getattr(args, "persona", "both"),
+            client=getattr(args, "client", None),
+        )
         print(f"Real Windows inventory saved to {Path(args.out).resolve()} — status: {data['status']}")
         print(f"Plain-English report: {friendly.resolve()}")
     elif args.command == "keygen":
         print(f"Public key: {init_keys(Path(args.private))}")
     elif args.command == "gui":
         from .gui import launch_gui
-        raise SystemExit(launch_gui(workdir=args.workdir))
+        raise SystemExit(
+            launch_gui(
+                workdir=args.workdir,
+                client=getattr(args, "client", None),
+                mssp=getattr(args, "mssp", None),
+                no_browser=bool(getattr(args, "no_browser", False)),
+            )
+        )
     else:
         try:
             package = load_json_strict(args.receipt)

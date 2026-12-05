@@ -1,5 +1,6 @@
 # Verimetry — Evidence Before Assurance
 
+[![PyPI](https://img.shields.io/pypi/v/verimetry?style=flat-square&color=0ea5e9)](https://pypi.org/project/verimetry/)
 ![Tests](https://img.shields.io/badge/tests-pytest-10b981?style=flat-square)
 ![Python](https://img.shields.io/badge/python-3.11%2B-38bdf8?style=flat-square)
 ![Runtime Dependencies](https://img.shields.io/badge/runtime%20deps-1%20(cryptography)-6366f1?style=flat-square)
@@ -7,51 +8,34 @@
 ![Envelope](https://img.shields.io/badge/envelope-DSSE%20v1%20Ed25519-0ea5e9?style=flat-square)
 ![License](https://img.shields.io/badge/license-Apache--2.0-10b981?style=flat-square)
 
-**Local-first, zero-driver Windows Internals telemetry assurance with evidence-gated three-valued logic (`PASS`, `FAIL`, `INCONCLUSIVE`), offline-verifiable DSSE v1 Ed25519 receipts, locale-independent `advapi32!AuditQuerySystemPolicy` queries, and multi-run delta comparisons (`verimetry compare`).**
+Verimetry checks whether a Windows host is silently dropping security telemetry (ETW, Event `4688`, LSA auditing) without installing drivers, agents, or changing a single registry key. Every check uses strict three-valued logic (`PASS` / `FAIL` / `INCONCLUSIVE`) backed by locale-independent `advapi32!AuditQuerySystemPolicy` queries and offline-verifiable DSSE v1 Ed25519 receipts.
 
-> **Why Verimetry exists:** According to *Mandiant M-Trends 2026*, organizations detect intrusions internally only **52%** of the time (**48%** learn from an external party) and median attacker hand-off time dropped to **22 seconds**, while *IBM's 2026 Cost of a Data Breach Report* puts average breach identification and containment at **247 days** (**\$4.99M**). On standard Windows builds, Event `4688` command-line logging, LSA registry SACLs (`T1547.005`), and cross-process handle auditing (`4656`/`4663`) are **off by default**—and domain Group Policy refreshes every **90 minutes**, silently creating telemetry drift without crashing any endpoint agent.
-
----
-
-## Try It Now (30-Second Quickstart)
-
-### Option 1: Interactive Browser Sandbox (Zero Install)
-Open [`docs/sandbox.html`](./docs/sandbox.html) (or GitHub Pages) to replay real Windows 11 (`Tha`) runs, switch **Customer View ↔ MSSP Operations View**, and trigger the live **DSSE SHA-256 / Ed25519 Tamper Trap**.
-
-### Option 2: Verify the Pre-Built DSSE v1 Sample Receipt & Golden Test Vectors Offline
-```bash
-python3 -m pip install -e ".[dev]"
-pytest -q                                              # full suite, including test_vectors/
-python3 -m verimetry verify \
-  --receipt ./docs/sample-pack/sample-comparison-receipt.json \
-  --public ./docs/sample-pack/sample-signer.pub.pem \
-  --show
-```
-Building a Go, Rust, or TypeScript verifier? See the 8 golden pass/fail DSSE conformance vectors in [`test_vectors/`](./test_vectors/README.md).
+**Strictly read-only · Zero host mutations · Single dependency (`cryptography`) · One-way hashed hostnames.**
 
 ---
 
-## 2-Minute Live Windows Test (Non-Elevated → Elevated Delta)
+## 60-Second Live Windows Test
 
-Run inside a disposable test VM or a Windows 10/11 / Server host you are authorized to assess (after one-time setup: `py -3 -m venv .venv; .\.venv\Scripts\Activate.ps1; python -m pip install -e .`):
+Run inside a disposable test VM or a Windows 10/11 / Server host you are authorized to assess (`python -m verimetry gui` launches a zero-extra-dependency local browser-based **Control Plane UI** on `127.0.0.1` with a per-session auth token, switching live between **MSSP Multi-Tenant Command** and **Customer Trust Portal** backed by the exact same signed DSSE receipt):
 
-- **Step 1 (Standard user, zero risk):** Generate a local Ed25519 keypair (`keygen --private`) and run `verimetry assess` non-elevated to verify privilege-gated checks cleanly output `INCONCLUSIVE` instead of fabricating `FAIL`s or crashing.
-- **Step 2 (Elevated on a test VM or lab host):** Run `verimetry assess` as Administrator, then run `verimetry compare` against Step 1 (and `verimetry verify`) to watch `INCONCLUSIVE` burn down and real host telemetry gaps surface—backed by an offline-verifiable DSSE v1 receipt (and dual-persona HTML report at `.\evidence-comparison\comparison-report.html`).
+1. **Install (or upgrade) from PyPI:**
+   ```powershell
+   py -3 -m venv .venv; .\.venv\Scripts\Activate.ps1; python -m pip install --upgrade verimetry
+   ```
+   Already installed `v1.0.1` or `v1.0.2`? Activate your existing `.venv` and upgrade: `.\.venv\Scripts\Activate.ps1; python -m pip install --upgrade verimetry`
+2. **Launch the local browser-based Control Plane UI:**
+   ```powershell
+   python -m verimetry gui
+   ```
+   *(Pass `--no-browser` to print the ephemeral `http://127.0.0.1:<port>/` URL without auto-opening a tab.)*
+3. **Run the 1-click Non-Elevated → Elevated delta & Matching Receipt proof:**
+   Click **Run Live Assessment** → **Relaunch Elevated (UAC)** → **Run Live Assessment** → **Compare Before → After**, switch **MSSP Multi-Tenant Command ↔ Customer Trust Portal**, click **Inspect & Simulate 1-Byte Tamper**, or **Copy Issue #1 Summary**.
 
-> **Prefer a 1-click desktop UI?** Run **`python -m verimetry gui`** (zero extra dependencies—Python stdlib `tkinter`) for the guided 3-step live test, UAC elevation relaunch, Tamper Trap, and anonymized Issue #1 summary copy. See [`docs/live-test-guide.md`](./docs/live-test-guide.md) for the side-by-side GUI + CLI walkthrough.
+> [!IMPORTANT]
+> **Help map Windows telemetry drift across real-world hosts!**
+> Paste your anonymized summary (with hostnames stripped; `host_fingerprint_sha256` is already one-way hashed) in the **[pinned Live Fleet Test Issue #1](https://github.com/thamas97/verimetry/issues/1)**—especially if you are testing on non-English OS locales, third-party EDRs, nested VMs, or Windows Server 2022/2025.
 
-```powershell
-# Step 1 (Standard user, zero risk — observe honest INCONCLUSIVE gates):
-python -m verimetry keygen --private .\verimetry-key.pem
-python -m verimetry assess --out .\evidence --key .\verimetry-key.pem
-
-# Step 2 (Elevated Administrator PowerShell on a test VM or lab host):
-python -m verimetry assess --out .\evidence-elevated --key .\verimetry-key.pem
-python -m verimetry compare --before .\evidence --after .\evidence-elevated --out .\evidence-comparison --key .\verimetry-key.pem --public .\verimetry-key.pub.pem
-python -m verimetry verify --receipt .\evidence-comparison\comparison-receipt.json --public .\verimetry-key.pub.pem --show
-```
-
-> **Safety & privacy guarantee:** Verimetry is strictly read-only, installs `0` kernel drivers or daemons, makes `0` host mutations, and one-way hashes local host identifiers into `host_fingerprint_sha256`. Hit an edge case on a localized OS, third-party EDR, or nested VM? Share your verdict counts in the [pinned `v1.0.0` Live Fleet Test issue](https://github.com/thamas97/verimetry/issues/1).
+Need troubleshooting or a step-by-step walkthrough? See [`docs/live-test-guide.md`](./docs/live-test-guide.md).
 
 ---
 
@@ -65,6 +49,54 @@ python -m verimetry verify --receipt .\evidence-comparison\comparison-receipt.js
 Open [`docs/sample-comparison-report.html`](./docs/sample-comparison-report.html) to inspect the signed **Customer View** and **MSSP Operations View** generated from this exact transition.
 
 The table is the v1.0.0 single-source observation recorded on host `Tha`. It is not a result from the later dual-source HVCI rule or the WIN-T1685-001 / WIN-T1685-006 / WIN-T1685-007 live collectors. Those collectors are UNVERIFIED-ON-LIVE-HOST.
+
+---
+
+## Other Ways to Run & Verify
+
+### Interactive Browser Sandbox (Zero Install)
+Open the [live GitHub Pages sandbox](https://thamas97.github.io/verimetry/sandbox.html) (or local [`docs/sandbox.html`](./docs/sandbox.html)) to replay real Windows 11 (`Tha`) runs, switch **Customer View ↔ MSSP Operations View**, and trigger the live **DSSE SHA-256 / Ed25519 Tamper Trap**.
+
+<details>
+<summary><strong>Track B — PowerShell CLI (Non-Elevated → Elevated Delta)</strong></summary>
+
+- **Step 1 (Standard user, zero risk):** generate a keypair and run `assess` non-elevated; privilege-gated checks cleanly output `INCONCLUSIVE` instead of fabricating `FAIL`s or crashing.
+- **Step 2 (Elevated, test VM / lab host):** run `assess` as Administrator, `compare` against Step 1 (`--public` is required with an external `--key`), then `verify` the offline DSSE v1 receipt.
+
+```powershell
+# Step 1 (Standard user, zero risk — observe honest INCONCLUSIVE gates):
+python -m verimetry keygen --private .\verimetry-key.pem
+python -m verimetry assess --out .\evidence --key .\verimetry-key.pem
+
+# Step 2 (Elevated Administrator PowerShell on a test VM or lab host):
+python -m verimetry assess --out .\evidence-elevated --key .\verimetry-key.pem
+python -m verimetry compare --before .\evidence --after .\evidence-elevated --out .\evidence-comparison --key .\verimetry-key.pem --public .\verimetry-key.pub.pem
+python -m verimetry verify --receipt .\evidence-comparison\comparison-receipt.json --public .\verimetry-key.pub.pem --show
+```
+
+</details>
+
+<details>
+<summary><strong>Offline <code>pytest</code> &amp; DSSE v1 Conformance Verification</strong></summary>
+
+```bash
+python3 -m pip install -e ".[dev]"
+pytest -q                                              # 83/83 tests passing (incl. test_vectors/)
+python3 -m verimetry verify \
+  --receipt ./docs/sample-pack/sample-comparison-receipt.json \
+  --public ./docs/sample-pack/sample-signer.pub.pem \
+  --show
+```
+
+Building a Go, Rust, or TypeScript verifier? See the 8 golden pass/fail DSSE conformance vectors in [`test_vectors/`](./test_vectors/README.md).
+
+</details>
+
+---
+
+## Why Verimetry Exists
+
+According to *Mandiant M-Trends 2026*, organizations detect intrusions internally only **52%** of the time (**48%** learn from an external party) and median attacker hand-off time dropped to **22 seconds**, while *IBM's 2026 Cost of a Data Breach Report* puts average breach identification and containment at **247 days** (**\$4.99M**). On standard Windows builds, Event `4688` command-line logging, LSA registry SACLs (`T1547.005`), and cross-process handle auditing (`4656`/`4663`) are **off by default**—and domain Group Policy refreshes every **90 minutes**, silently creating telemetry drift without crashing any endpoint agent.
 
 ---
 
