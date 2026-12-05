@@ -6,6 +6,7 @@ import io
 import json
 import os
 import platform
+import secrets
 import subprocess
 import time
 from datetime import datetime, timezone
@@ -87,6 +88,7 @@ def _as_str_list(value) -> list[str]:
 
 
 import uuid
+from .collect_parse import combine_session_loss, interpret_hvci_registry_enabled, marker_provenance_ok, parse_logman_loss_counters
 from .core import compute_host_fingerprint
 
 POLICY_AUDIT_EVENT_UNCHANGED = 0x00000000
@@ -296,10 +298,12 @@ try {
 
 
 def run_etw_integrity(window_seconds=4):
-    """Check 1 (MITRE T1562.006): ETW provider integrity & user-mode EventLog marker pipeline."""
+    """Check 1 (ATT&CK v20 T1685): ETW provider integrity and user-mode marker pipeline."""
     _require_windows()
     _validate_window(window_seconds)
-    marker = f"VERIMETRY_ETW_MARKER_{uuid4().hex[:12].upper()}"
+    # 128-bit per-run nonce. The short prefix stays so log searches remain obvious.
+    nonce = secrets.token_hex(16).upper()
+    marker = f"VERIMETRY_ETW_MARKER_{nonce}"
     start = datetime.now(timezone.utc)
 
     # Step 1: Query active ETW trace sessions (Get-EtwTraceSession with logman query -ets fallback)
@@ -350,12 +354,25 @@ if ($status -eq 'ok' -and $names.Count -eq 0) {
 $lower = @($names | ForEach-Object { $_.ToLowerInvariant() })
 $hasEvlog = ($lower -contains 'eventlog-system')
 $hasDiag = ($lower -contains 'diagtrack-listener')
+function Get-LossText([string]$SessionName) {
+  try {
+    $out = & logman query $SessionName -ets 2>&1 | Out-String
+    return [string]$out
+  } catch {
+    return ''
+  }
+}
+# logman query -ets reads an existing session. It does not create or change one.
+$lossEv = Get-LossText 'EventLog-System'
+$lossDiag = Get-LossText 'DiagTrack-Listener'
 @{
   status=$status
   method=$method
   total_sessions=$names.Count
   eventlog_system=$hasEvlog
   diagtrack_listener=$hasDiag
+  loss_eventlog_text=$lossEv
+  loss_diagtrack_text=$lossDiag
 } | ConvertTo-Json -Compress -Depth 4
 '''
     etw_parsed, _ = _run_ps_json(etw_script, timeout=30)
@@ -411,7 +428,10 @@ if (-not $emitted) {
     end = datetime.now(timezone.utc)
 
     # Step 3: Verify marker arrival in Application event log within bounded window
-    log_status, scanned, truncated, matched_record = "query_error", 0, False, None
+    log_status, scanned, truncated = "query_error", 0, False
+    candidates: list = []
+    matched_record = None
+    provenance_ok = False
     if marker_emitted:
         start_ps = start.strftime("%Y-%m-%dT%H:%M:%SZ")
         end_ps = end.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -421,16 +441,18 @@ try {
   $start=[datetime]::Parse('START_HERE',[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::RoundtripKind).ToLocalTime().AddSeconds(-5)
   $end=[datetime]::Parse('END_HERE',[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::RoundtripKind).ToLocalTime().AddSeconds(5)
   $items=@(Get-WinEvent -FilterHashtable @{LogName='Application';StartTime=$start;EndTime=$end} -MaxEvents 2000 -ErrorAction Stop)
-  $matched=$null
+  $matches=@()
   foreach ($entry in $items) {
     $msg = [string]$entry.Message
     $xml = ''
     try { $xml = [string]$entry.ToXml() } catch { $xml = '' }
     if (($msg -and $msg.Contains('MARKER_HERE')) -or ($xml -and $xml.Contains('MARKER_HERE'))) {
-      $matched=@{record_id=$entry.RecordId;event_id=$entry.Id;provider=$entry.ProviderName;event_time=$entry.TimeCreated.ToUniversalTime().ToString('o')}; break
+      $matches += @{record_id=$entry.RecordId;event_id=$entry.Id;provider=[string]$entry.ProviderName;event_time=$entry.TimeCreated.ToUniversalTime().ToString('o')}
     }
   }
-  @{status='ok';events_scanned=$items.Count;truncated=($items.Count -ge 2000);match=$matched} | ConvertTo-Json -Compress -Depth 5
+  $matched = $null
+  if ($matches.Count -gt 0) { $matched = $matches[0] }
+  @{status='ok';events_scanned=$items.Count;truncated=($items.Count -ge 2000);match=$matched;matches=$matches} | ConvertTo-Json -Compress -Depth 6
 } catch {
   if ($_.FullyQualifiedErrorId -like '*NoMatchingEventsFound*' -or $_.Exception.Message -match 'No events were found') {
     @{status='ok';events_scanned=0;truncated=$false;match=$null} | ConvertTo-Json -Compress
@@ -446,7 +468,37 @@ try {
         log_status = read_parsed.get("status", "query_error")
         scanned = int(read_parsed.get("events_scanned", 0) or 0)
         truncated = bool(read_parsed.get("truncated", False))
-        matched_record = read_parsed.get("match")
+        candidates = read_parsed.get("matches")
+        if not isinstance(candidates, list):
+            one = read_parsed.get("match")
+            candidates = [one] if isinstance(one, dict) else []
+        candidates = [item for item in candidates if isinstance(item, dict)]
+        matched_record = None
+        provenance_ok = False
+        for record in candidates:
+            if marker_provenance_ok(record, marker_method, start, end):
+                matched_record = record
+                provenance_ok = True
+                break
+        if matched_record is None and candidates:
+            matched_record = candidates[0]
+            provenance_ok = False
+
+    sessions_for_loss = etw_sessions if etw_status == "ok" else {}
+    active = {
+        name: sessions_for_loss.get(name) is True
+        for name in ("EventLog-System", "DiagTrack-Listener")
+    }
+    loss_inputs = {}
+    if active.get("EventLog-System"):
+        loss_inputs["EventLog-System"] = parse_logman_loss_counters(etw_parsed.get("loss_eventlog_text"))
+    if active.get("DiagTrack-Listener"):
+        loss_inputs["DiagTrack-Listener"] = parse_logman_loss_counters(etw_parsed.get("loss_diagtrack_text"))
+    if loss_inputs:
+        loss_status, loss_totals = combine_session_loss(loss_inputs)
+    else:
+        loss_status, loss_totals = "not_applicable", None
+    nonce_seen = bool(candidates) if (marker_emitted and log_status == "ok") else False
 
     return {
         "mode": "live-windows",
@@ -456,23 +508,31 @@ try {
         "etw_query_method": etw_method,
         "etw_sessions": etw_sessions,
         "marker": marker,
+        "marker_nonce": nonce,
         "marker_emitted": marker_emitted,
         "marker_method": marker_method,
         "log_query_status": log_status,
         "query_truncated": truncated,
-        "marker_observed": bool(matched_record) if (marker_emitted and log_status == "ok") else None,
+        "marker_observed": nonce_seen if (marker_emitted and log_status == "ok") else None,
+        "marker_provenance_ok": provenance_ok if nonce_seen else False,
+        "etw_loss_counters_status": loss_status,
+        "etw_events_lost": None if loss_totals is None else loss_totals["events_lost"],
+        "etw_log_buffers_lost": None if loss_totals is None else loss_totals["log_buffers_lost"],
+        "etw_realtime_buffers_lost": None if loss_totals is None else loss_totals["realtime_buffers_lost"],
         "evidence": {
             "total_etw_sessions": total_sessions,
             "log_name": "Application",
             "events_scanned": scanned,
             "matched_record": matched_record,
+            "candidate_count": len(candidates),
+            "loss_counters": loss_totals,
         },
-        "scope_note": "Checks active EventLog-System / DiagTrack-Listener ETW sessions and one benign marker event; does not prove all ETW providers are untampered",
+        "scope_note": "Checks EventLog-System / DiagTrack-Listener, one per-run nonce marker with provider/event-id/time provenance, and read-only logman loss counters. Does not prove every ETW provider is untampered. Loss counters are session-lifetime. UNVERIFIED-ON-LIVE-HOST.",
     }
 
 
 def run_kernel_ppl_hvci():
-    """Check 2 (MITRE T1068 / T1562.001): Win32_DeviceGuard VBS/HVCI, LSA RunAsPPL, and CodeIntegrity/Operational log."""
+    """Check 2 (ATT&CK v20 T1553.006, partial): Win32_DeviceGuard VBS/HVCI, LSA RunAsPPL, and CodeIntegrity/Operational log."""
     _require_windows()
     collected = datetime.now(timezone.utc).isoformat()
     script = r'''
@@ -534,7 +594,24 @@ try {
   else { $ci.status='query_error' }
 }
 
-@{device_guard=$dg;lsa=$lsa;code_integrity=$ci} | ConvertTo-Json -Compress -Depth 6
+# Second HVCI source. Read-only. Absence of the key is a successful "not set" read,
+# not an access failure. https://learn.microsoft.com/en-us/windows/security/hardware-security/enable-virtualization-based-protection-of-code-integrity
+$hvciReg = @{status='query_error';enabled=$null;value_present=$false}
+try {
+  $hp = Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity' -ErrorAction Stop
+  if ($hp.PSObject.Properties['Enabled']) {
+    $hvciReg = @{status='ok';enabled=$hp.Enabled;value_present=$true}
+  } else {
+    $hvciReg = @{status='ok';enabled=$null;value_present=$false}
+  }
+} catch {
+  $msg = [string]$_.Exception.Message
+  if ($msg -match 'Access is denied|UnauthorizedAccess|Requested registry access is not allowed') { $hvciReg.status='access_denied' }
+  elseif ($msg -match 'Cannot find path|does not exist|ItemNotFound') { $hvciReg = @{status='ok';enabled=$null;value_present=$false} }
+  else { $hvciReg.status='query_error' }
+}
+
+@{device_guard=$dg;lsa=$lsa;code_integrity=$ci;hvci_registry=$hvciReg} | ConvertTo-Json -Compress -Depth 6
 '''
     parsed, _ = _run_ps_json(script, timeout=35)
     parsed = parsed or {}
@@ -551,7 +628,19 @@ try {
     configured_services = _as_int_list(dg.get("configured"))
 
     vbs_running = (vbs_status_val == 2) if dg_status == "ok" and vbs_status_val is not None else None
-    hvci_running = (2 in running_services) if dg_status == "ok" else None
+    hvci_wmi_running = (2 in running_services) if dg_status == "ok" else None
+    hvci_reg = parsed.get("hvci_registry") if isinstance(parsed.get("hvci_registry"), dict) else {}
+    hvci_registry_status, hvci_registry_enabled = interpret_hvci_registry_enabled(
+        str(hvci_reg.get("status") or "query_error"),
+        hvci_reg.get("enabled"),
+        bool(hvci_reg.get("value_present", False)),
+    )
+    if hvci_wmi_running is True and hvci_registry_enabled is True:
+        hvci_running = True
+    elif hvci_wmi_running is False and hvci_registry_enabled is False:
+        hvci_running = False
+    else:
+        hvci_running = None
 
     ppl_val = lsa.get("run_as_ppl")
     run_as_ppl_enabled = (ppl_val in (1, 2)) if lsa_status == "ok" else None
@@ -567,6 +656,9 @@ try {
         "ci_log_query_status": ci_status,
         "vbs_running": vbs_running,
         "hvci_running": hvci_running,
+        "hvci_wmi_running": hvci_wmi_running,
+        "hvci_registry_status": hvci_registry_status,
+        "hvci_registry_enabled": hvci_registry_enabled,
         "run_as_ppl_enabled": run_as_ppl_enabled,
         "ci_log_enabled": ci_enabled,
         "ci_log_readable": ci_readable,
@@ -574,13 +666,15 @@ try {
             "virtualization_based_security_status": vbs_status_val,
             "security_services_configured": configured_services,
             "security_services_running": running_services,
+            "hvci_registry_enabled_raw": hvci_reg.get("enabled"),
+            "hvci_registry_value_present": hvci_reg.get("value_present"),
             "run_as_ppl_value": ppl_val,
             "run_as_ppl_boot_value": lsa.get("run_as_ppl_boot"),
             "code_integrity_log": "Microsoft-Windows-CodeIntegrity/Operational",
             "code_integrity_record_count": ci.get("record_count"),
             "code_integrity_events_sampled": int(ci.get("events_sampled", 0) or 0),
         },
-        "scope_note": "Read-only inspection of VBS/HVCI, RunAsPPL, and CodeIntegrity/Operational log readability; does not verify kernel driver allowlists or absence of vulnerable drivers",
+        "scope_note": "Read-only VBS/HVCI from Win32_DeviceGuard plus HypervisorEnforcedCodeIntegrity\\Enabled, RunAsPPL, and CodeIntegrity/Operational readability. PASS requires both HVCI sources to agree. UNVERIFIED-ON-LIVE-HOST for the registry value on a real host.",
     }
 
 
@@ -974,15 +1068,30 @@ try {
 
 
 def run_all_internals_checks(window_seconds=4, selected=None):
-    """Execute all 5 safe Windows Internals checks (or a selected subset) and return (slug, test_id, observation)."""
+    """Run the read-only Windows checks (or a selected subset) and return (slug, test_id, observation).
+
+    The original five internals checks require Windows and raise otherwise.
+    WIN-T1685-001, WIN-T1685-006, and WIN-T1685-007 are included on Windows assess runs.
+    Those check ids are stable aliases; their ATT&CK v20 attack_id values are not the embedded numbers.
+    Their collectors return INCONCLUSIVE observations when state is unreadable.
+    """
     _require_windows()
     _validate_window(window_seconds)
+    from .t1685_live import (
+        collect_t1685_001_edr_minifilter,
+        collect_t1685_006_vbs_vtl1_bcd,
+        collect_t1685_007_safeboot_bcd,
+    )
+
     runners = [
         ("etw-integrity", "WIN-ETW-INTEGRITY", lambda: run_etw_integrity(window_seconds=window_seconds)),
         ("kernel-ppl-hvci", "WIN-KERNEL-PPL-HVCI", run_kernel_ppl_hvci),
         ("xproc-handle", "WIN-XPROC-HANDLE", lambda: run_xproc_handle(window_seconds=window_seconds)),
         ("lsa-ssp-audit", "WIN-LSA-SSP-AUDIT", run_lsa_ssp_audit),
         ("cmdline-wmi", "WIN-CMDLINE-WMI", lambda: run_cmdline_wmi(window_seconds=window_seconds)),
+        ("t1685-001-edr-minifilter", "WIN-T1685-001-EDR-MINIFILTER", collect_t1685_001_edr_minifilter),
+        ("t1685-006-vbs-vtl1-bcd", "WIN-T1685-006-VBS-VTL1-BCD", collect_t1685_006_vbs_vtl1_bcd),
+        ("t1685-007-safeboot-bcd", "WIN-T1685-007-SAFEBOOT-BCD", collect_t1685_007_safeboot_bcd),
     ]
     if selected:
         wanted = {s.strip().lower() for s in selected if s.strip()}

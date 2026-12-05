@@ -130,34 +130,28 @@ _TECH_T1047 = MitreTechnique("T1047", "Windows Management Instrumentation")
 _TECH_T1055 = MitreTechnique("T1055", "Process Injection")
 _TECH_T1059 = MitreTechnique("T1059", "Command and Scripting Interpreter")
 _TECH_T1068 = MitreTechnique("T1068", "Exploitation for Privilege Escalation")
-_TECH_T1070_001 = MitreTechnique("T1070.001", "Indicator Removal: Clear Windows Event Logs")
+_TECH_T1070 = MitreTechnique("T1070", "Indicator Removal")
 _TECH_T1082 = MitreTechnique("T1082", "System Information Discovery")
 _TECH_T1106 = MitreTechnique("T1106", "Native API")
 _TECH_T1190 = MitreTechnique("T1190", "Exploit Public-Facing Application")
 _TECH_T1547_005 = MitreTechnique("T1547.005", "Boot or Logon Autostart Execution: Security Support Provider")
+_TECH_T1553_006 = MitreTechnique("T1553.006", "Subvert Trust Controls: Code Signing Policy Modification")
 _TECH_T1556 = MitreTechnique("T1556", "Modify Authentication Process")
-_TECH_T1562_001 = MitreTechnique("T1562.001", "Impair Defenses: Disable or Modify Tools")
-_TECH_T1562_002 = MitreTechnique("T1562.002", "Impair Defenses: Disable Windows Event Logging")
-_TECH_T1562_003 = MitreTechnique("T1562.003", "Impair Defenses: Impair Command History Logging")
-_TECH_T1562_004 = MitreTechnique("T1562.004", "Impair Defenses: Disable or Modify System Firewall")
-_TECH_T1562_006 = MitreTechnique("T1562.006", "Impair Defenses: Indicator Blocking")
-_TECH_T1562_008 = MitreTechnique("T1562.008", "Impair Defenses: Disable or Modify Cloud Logs")
-_TECH_T1562_009 = MitreTechnique("T1562.009", "Impair Defenses: Safe Mode Boot")
-_TECH_T1685 = MitreTechnique("T1685", "Impair Defenses: Telemetry & Control Drift")
-_TECH_T1685_001 = MitreTechnique("T1685.001", "Endpoint Security Service & Driver Tampering")
-_TECH_T1685_002 = MitreTechnique("T1685.002", "Cloud & Hybrid Audit Log Pipeline Blindness")
-_TECH_T1685_003 = MitreTechnique("T1685.003", "Windows Event Log & ETW Session Blinding")
-_TECH_T1685_004 = MitreTechnique("T1685.004", "Host Firewall & Network Telemetry Filtering")
-_TECH_T1685_005 = MitreTechnique("T1685.005", "Indicators on Host Removal & USN Journal Truncation")
-_TECH_T1685_006 = MitreTechnique("T1685.006", "Boot Configuration & VBS / VTL 1 Downgrade")
-_TECH_T1685_007 = MitreTechnique("T1685.007", "Safe Mode & Recovery Environment Boot Tampering")
+# ATT&CK v20 current ids only; revoked ids are documented in verimetry/attack.py.
+_TECH_T1685 = MitreTechnique("T1685", "Disable or Modify Tools")
+_TECH_T1685_001 = MitreTechnique("T1685.001", "Disable or Modify Windows Event Log")
+_TECH_T1685_002 = MitreTechnique("T1685.002", "Disable or Modify Cloud Log")
+_TECH_T1685_005 = MitreTechnique("T1685.005", "Clear Windows Event Logs")
+_TECH_T1686_003 = MitreTechnique("T1686.003", "Disable or Modify System Firewall: Windows Host Firewall")
+_TECH_T1688 = MitreTechnique("T1688", "Safe Mode Boot")
+_TECH_T1689 = MitreTechnique("T1689", "Downgrade Attack")
 
 
 CHECK_MAPPINGS: Mapping[str, CheckMapping] = MappingProxyType(
     {
         "WIN-4688-CANARY": CheckMapping(
             tactic="Execution / Defense Evasion",
-            techniques=(_TECH_T1059, _TECH_T1562_002),
+            techniques=(_TECH_T1685_001,),
             pci_dss_refs=(
                 "PCI-DSS 4.0.1: 10.2",
                 "PCI-DSS 4.0.1: 10.2.1.2",
@@ -167,7 +161,7 @@ CHECK_MAPPINGS: Mapping[str, CheckMapping] = MappingProxyType(
         ),
         "WIN-ETW-INTEGRITY": CheckMapping(
             tactic="Defense Evasion",
-            techniques=(_TECH_T1562_006, _TECH_T1562_002),
+            techniques=(_TECH_T1685,),
             pci_dss_refs=(
                 "PCI-DSS 4.0.1: 10.2",
                 "PCI-DSS 4.0.1: 10.3",
@@ -178,7 +172,7 @@ CHECK_MAPPINGS: Mapping[str, CheckMapping] = MappingProxyType(
         ),
         "WIN-KERNEL-PPL-HVCI": CheckMapping(
             tactic="Defense Evasion / Credential Access",
-            techniques=(_TECH_T1068, _TECH_T1562_001, _TECH_T1003_001),
+            techniques=(_TECH_T1553_006, _TECH_T1003_001,),
             pci_dss_refs=(
                 "PCI-DSS 4.0.1: 8.2",
                 "PCI-DSS 4.0.1: 8.3",
@@ -190,7 +184,7 @@ CHECK_MAPPINGS: Mapping[str, CheckMapping] = MappingProxyType(
         ),
         "WIN-XPROC-HANDLE": CheckMapping(
             tactic="Credential Access / Defense Evasion",
-            techniques=(_TECH_T1003_001, _TECH_T1055, _TECH_T1106),
+            techniques=(_TECH_T1106, _TECH_T1055, _TECH_T1003_001,),
             pci_dss_refs=(
                 "PCI-DSS 4.0.1: 8.2",
                 "PCI-DSS 4.0.1: 8.3",
@@ -201,7 +195,7 @@ CHECK_MAPPINGS: Mapping[str, CheckMapping] = MappingProxyType(
         ),
         "WIN-LSA-SSP-AUDIT": CheckMapping(
             tactic="Credential Access / Persistence",
-            techniques=(_TECH_T1547_005, _TECH_T1003_001, _TECH_T1556, _TECH_T1562_002),
+            techniques=(_TECH_T1547_005, _TECH_T1003_001, _TECH_T1556,),
             pci_dss_refs=(
                 "PCI-DSS 4.0.1: 8.2",
                 "PCI-DSS 4.0.1: 8.3",
@@ -214,7 +208,7 @@ CHECK_MAPPINGS: Mapping[str, CheckMapping] = MappingProxyType(
         ),
         "WIN-CMDLINE-WMI": CheckMapping(
             tactic="Execution / Persistence",
-            techniques=(_TECH_T1059, _TECH_T1047, _TECH_T1562_002),
+            techniques=(_TECH_T1047, _TECH_T1685_001, _TECH_T1059,),
             pci_dss_refs=(
                 "PCI-DSS 4.0.1: 6.4.3",
                 "PCI-DSS 4.0.1: 10.2",
@@ -225,7 +219,7 @@ CHECK_MAPPINGS: Mapping[str, CheckMapping] = MappingProxyType(
         ),
         "WIN-ASSURANCE-COMPARE": CheckMapping(
             tactic="Defense Evasion / Post-Change Assurance",
-            techniques=(_TECH_T1685, _TECH_T1562_001, _TECH_T1562_002, _TECH_T1562_006),
+            techniques=(_TECH_T1190,),
             pci_dss_refs=(
                 "PCI-DSS 4.0.1: 6.3",
                 "PCI-DSS 4.0.1: 10.2",
@@ -237,7 +231,7 @@ CHECK_MAPPINGS: Mapping[str, CheckMapping] = MappingProxyType(
         ),
         "WIN-T1685-001-EDR-MINIFILTER": CheckMapping(
             tactic="Defense Evasion",
-            techniques=(_TECH_T1685_001, _TECH_T1562_001),
+            techniques=(_TECH_T1685,),
             pci_dss_refs=(
                 "PCI-DSS 4.0.1: 5.2",
                 "PCI-DSS 4.0.1: 10.2.1",
@@ -247,7 +241,7 @@ CHECK_MAPPINGS: Mapping[str, CheckMapping] = MappingProxyType(
         ),
         "WIN-T1685-002-CLOUD-LOG": CheckMapping(
             tactic="Defense Evasion",
-            techniques=(_TECH_T1685_002, _TECH_T1562_008, _TECH_T1562_002),
+            techniques=(_TECH_T1685_002,),
             pci_dss_refs=(
                 "PCI-DSS 4.0.1: 10.2",
                 "PCI-DSS 4.0.1: 10.3",
@@ -258,7 +252,7 @@ CHECK_MAPPINGS: Mapping[str, CheckMapping] = MappingProxyType(
         ),
         "WIN-T1685-003-ETW-SYSCALL": CheckMapping(
             tactic="Defense Evasion",
-            techniques=(_TECH_T1685_003, _TECH_T1562_006, _TECH_T1562_002, _TECH_T1562_003),
+            techniques=(_TECH_T1685,),
             pci_dss_refs=(
                 "PCI-DSS 4.0.1: 10.2",
                 "PCI-DSS 4.0.1: 10.3",
@@ -269,7 +263,7 @@ CHECK_MAPPINGS: Mapping[str, CheckMapping] = MappingProxyType(
         ),
         "WIN-T1685-004-FIREWALL-WFP": CheckMapping(
             tactic="Defense Evasion",
-            techniques=(_TECH_T1685_004, _TECH_T1562_004),
+            techniques=(_TECH_T1686_003,),
             pci_dss_refs=(
                 "PCI-DSS 4.0.1: 1.4",
                 "PCI-DSS 4.0.1: 10.2",
@@ -279,7 +273,7 @@ CHECK_MAPPINGS: Mapping[str, CheckMapping] = MappingProxyType(
         ),
         "WIN-T1685-005-USN-EVTX": CheckMapping(
             tactic="Defense Evasion",
-            techniques=(_TECH_T1685_005, _TECH_T1070_001, _TECH_T1562_002),
+            techniques=(_TECH_T1685_005, _TECH_T1070,),
             pci_dss_refs=(
                 "PCI-DSS 4.0.1: 10.2",
                 "PCI-DSS 4.0.1: 10.2.1",
@@ -291,7 +285,7 @@ CHECK_MAPPINGS: Mapping[str, CheckMapping] = MappingProxyType(
         ),
         "WIN-T1685-006-VBS-VTL1-BCD": CheckMapping(
             tactic="Defense Evasion / Credential Access",
-            techniques=(_TECH_T1685_006, _TECH_T1562_001, _TECH_T1068, _TECH_T1003_001),
+            techniques=(_TECH_T1689,),
             pci_dss_refs=(
                 "PCI-DSS 4.0.1: 2.2",
                 "PCI-DSS 4.0.1: 8.2",
@@ -303,7 +297,7 @@ CHECK_MAPPINGS: Mapping[str, CheckMapping] = MappingProxyType(
         ),
         "WIN-T1685-007-SAFEBOOT-BCD": CheckMapping(
             tactic="Defense Evasion",
-            techniques=(_TECH_T1685_007, _TECH_T1562_009, _TECH_T1562_001),
+            techniques=(_TECH_T1688,),
             pci_dss_refs=(
                 "PCI-DSS 4.0.1: 2.2",
                 "PCI-DSS 4.0.1: 5.2",
@@ -338,10 +332,10 @@ COMPARISON_DRIFT_CONTEXT: Mapping[str, Any] = MappingProxyType(
 INVENTORY_SECTION_MAPPINGS: Mapping[str, tuple[MitreTechnique, ...]] = MappingProxyType(
     {
         "os": (_TECH_T1082,),
-        "defender": (_TECH_T1562_001,),
-        "firewall": (_TECH_T1562_004,),
+        "defender": (_TECH_T1685,),
+        "firewall": (_TECH_T1686_003,),
         "hotfixes": (_TECH_T1068,),
-        "audit_process_creation": (_TECH_T1059, _TECH_T1047),
+        "audit_process_creation": (_TECH_T1685_001,),
     }
 )
 

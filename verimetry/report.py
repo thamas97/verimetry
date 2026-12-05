@@ -817,7 +817,7 @@ def _normalize_persona(persona: str | None) -> str:
 
 
 def mitre_url(tech_id: str) -> str:
-    """Convert a MITRE ATT&CK technique ID (e.g. T1562.006) into its official attack.mitre.org URL."""
+    """Convert a MITRE ATT&CK technique ID (e.g. T1685.001) into its official attack.mitre.org URL."""
     clean_id = tech_id.strip().upper().replace(".", "/")
     return f"https://attack.mitre.org/techniques/{clean_id}/"
 
