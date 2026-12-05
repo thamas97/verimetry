@@ -4,160 +4,142 @@ import hashlib
 import json
 from datetime import datetime, timezone
 from uuid import uuid4
+from .mappings import CHECK_MAPPINGS, MITRE_TECHNIQUE_ID_RE
 
 RULE_VERSION = "process-4688-v1"
 RECEIPT_SCHEMA_URN = "urn:verimetry:schema:receipt:v1"
 DSSE_RECEIPT_PAYLOAD_TYPE = "application/vnd.verimetry.receipt.v1+json"
 DSSE_COMPARE_PAYLOAD_TYPE = "application/vnd.verimetry.compare.v1+json"
 
-TEST_SPECS = {
+_BASE_TEST_SPECS = {
     "WIN-4688-CANARY": {
         "slug": "windows",
         "rule_version": RULE_VERSION,
         "title": "Process Creation Telemetry Canary",
-        "mitre_attack": "T1059",
         "objective": "Verify process creation telemetry for one harmless child process",
         "control_reference": "NIST SP 800-53 Rev.5 AU-12 (illustrative mapping; not a full control assessment)",
         "oscal_controls": ["au-12"],
-        "compliance_refs": ["PCI-DSS 4.0.1: 10.2, 10.7.2", "SOC 2: CC7.2"],
     },
     "WIN-ETW-INTEGRITY": {
         "slug": "etw-integrity",
         "rule_version": "etw-integrity-v1",
         "title": "ETW Provider Integrity & User-Mode Visibility",
-        "mitre_attack": "T1562.006",
         "objective": "Verify active user-mode ETW sessions (EventLog-System, DiagTrack-Listener) and benign marker pipeline delivery",
         "control_reference": "NIST SP 800-53 Rev.5 AU-9 / AU-12 (illustrative mapping; not a full control assessment)",
         "oscal_controls": ["au-9", "au-12"],
-        "compliance_refs": ["PCI-DSS 4.0.1: 10.2, 10.7.2", "SOC 2: CC7.2"],
     },
     "WIN-KERNEL-PPL-HVCI": {
         "slug": "kernel-ppl-hvci",
         "rule_version": "kernel-ppl-hvci-v1",
         "title": "Kernel Driver Load & PPL / HVCI Audit Readiness",
-        "mitre_attack": "T1068 / T1562.001",
         "objective": "Verify Win32_DeviceGuard VBS/HVCI state, LSA RunAsPPL registry setting, and CodeIntegrity/Operational log readability",
         "control_reference": "NIST SP 800-53 Rev.5 SI-7 / AU-12 (illustrative mapping; not a full control assessment)",
         "oscal_controls": ["si-7", "au-12"],
-        "compliance_refs": ["PCI-DSS 4.0.1: 10.2, 10.7.2", "PCI-DSS 4.0.1: 10.2.1", "SOC 2: CC7.2"],
     },
     "WIN-XPROC-HANDLE": {
         "slug": "xproc-handle",
         "rule_version": "xproc-handle-v1",
         "title": "Cross-Process Memory / Thread Telemetry Coverage",
-        "mitre_attack": "T1106 / T1055",
         "objective": "Open a read-only PROCESS_QUERY_LIMITED_INFORMATION handle to a benign child process and check cross-process audit telemetry",
         "control_reference": "NIST SP 800-53 Rev.5 AU-12 / SI-4 (illustrative mapping; not a full control assessment)",
         "oscal_controls": ["au-12", "si-4"],
-        "compliance_refs": ["PCI-DSS 4.0.1: 10.2, 10.7.2", "PCI-DSS 4.0.1: 10.2.1", "SOC 2: CC7.2"],
     },
     "WIN-LSA-SSP-AUDIT": {
         "slug": "lsa-ssp-audit",
         "rule_version": "lsa-ssp-audit-v1",
         "title": "LSA Security Support Provider (SSP) Registry Audit Policy",
-        "mitre_attack": "T1547.005",
         "objective": "Inspect HKLM\\SYSTEM\\CurrentControlSet\\Control\\Lsa (Security Packages, RunAsPPL), SACLs, and Registry Object Access audit policy",
         "control_reference": "NIST SP 800-53 Rev.5 AU-2 / AC-6 (illustrative mapping; not a full control assessment)",
         "oscal_controls": ["au-2", "ac-6"],
-        "compliance_refs": ["PCI-DSS 4.0.1: 10.2, 10.7.2", "PCI-DSS 4.0.1: 10.2.1", "SOC 2: CC7.2"],
     },
     "WIN-CMDLINE-WMI": {
         "slug": "cmdline-wmi",
         "rule_version": "cmdline-wmi-v1",
         "title": "Process Creation Command-Line & WMI-Activity Log Readability",
-        "mitre_attack": "T1047",
         "objective": "Verify Event 4688 command-line auditing for a benign ping process and WMI-Activity/Operational log readability",
         "control_reference": "NIST SP 800-53 Rev.5 AU-12 / AU-3 (illustrative mapping; not a full control assessment)",
         "oscal_controls": ["au-12", "au-3"],
-        "compliance_refs": ["PCI-DSS 4.0.1: 10.2, 10.7.2", "SOC 2: CC7.2"],
     },
     "WIN-ASSURANCE-COMPARE": {
         "slug": "comparison",
         "rule_version": "assurance-compare-v1",
         "title": "Multi-Run Telemetry & Control Assurance Delta Comparison",
-        "mitre_attack": "T1685 / T1562 / T1068 / T1055 / T1547 / T1047",
         "objective": "Cryptographically verify two assessment runs and compute telemetry coverage, INCONCLUSIVE burn-down, hardening verification, and drift metrics",
         "control_reference": "NIST SP 800-53 Rev.5 CA-7 / AU-12 (continuous monitoring & telemetry assurance delta)",
         "oscal_controls": ["ca-7", "au-12"],
-        "compliance_refs": ["PCI-DSS 4.0.1: 10.2, 10.7.2", "PCI-DSS 4.0.1: 10.2.1", "SOC 2: CC7.2"],
     },
     "WIN-T1685-001-EDR-MINIFILTER": {
         "slug": "t1685-001-edr-minifilter",
         "rule_version": "t1685-001-edr-minifilter-v2",
         "title": "Scenario 1: Endpoint Security Service & Driver Tampering",
-        "mitre_attack": "T1685.001 / T1562.001",
         "objective": "Query SCM service DACLs and FSFilter Anti-Virus (320000-329999) / Activity Monitor (360000-389999) minifilter altitudes via read-only Windows APIs",
         "control_reference": "NIST SP 800-53 Rev.5 SI-7 / AU-9 / AC-6 (endpoint service & minifilter driver tamper resistance)",
         "oscal_controls": ["si-7", "au-9", "ac-6"],
-        "compliance_refs": ["PCI-DSS 4.0.1: 10.2, 10.7.2", "PCI-DSS 4.0.1: 10.2.1", "SOC 2: CC7.2"],
         "consolidated_parent_check": "WIN-KERNEL-PPL-HVCI",
     },
     "WIN-T1685-002-CLOUD-LOG": {
         "slug": "t1685-002-cloud-log",
         "rule_version": "t1685-002-cloud-log-v2",
         "title": "Scenario 2: Cloud & Hybrid Audit Log Pipeline Blindness",
-        "mitre_attack": "T1685.002 / T1562.008",
         "objective": "Verify synchronous local cloud-log forwarder health, sink config hashes, audit-bypass flags, and synchronous or asynchronous downstream sink ingestion",
         "control_reference": "NIST SP 800-53 Rev.5 AU-4 / AU-6 / AU-9 / SI-4 (cloud & hybrid audit log pipeline assurance)",
         "oscal_controls": ["au-4", "au-6", "au-9", "si-4"],
-        "compliance_refs": ["PCI-DSS 4.0.1: 10.2, 10.7.2", "SOC 2: CC7.2"],
         "consolidated_parent_check": "WIN-ETW-INTEGRITY",
     },
     "WIN-T1685-003-ETW-SYSCALL": {
         "slug": "t1685-003-etw-syscall",
         "rule_version": "t1685-003-etw-syscall-v2",
         "title": "Scenario 3: Windows Event Log & ETW Session Blinding",
-        "mitre_attack": "T1685.003 / T1562.006 / T1562.003",
         "objective": "Classify ntdll!NtTraceEvent/EtwEventWrite stubs (clean vs. signed EDR inline hook vs. blinding 0xC3/unbacked patch), autologgers, and live auditpol delivery",
         "control_reference": "NIST SP 800-53 Rev.5 AU-9 / AU-12 / SI-7 (ntdll ETW stub & auditpol session integrity)",
         "oscal_controls": ["au-9", "au-12", "si-7"],
-        "compliance_refs": ["PCI-DSS 4.0.1: 10.2, 10.7.2", "SOC 2: CC7.2"],
         "consolidated_parent_check": "WIN-ETW-INTEGRITY",
     },
     "WIN-T1685-004-FIREWALL-WFP": {
         "slug": "t1685-004-firewall-wfp",
         "rule_version": "t1685-004-firewall-wfp-v2",
         "title": "Scenario 4: Host Firewall & Network Telemetry Filtering",
-        "mitre_attack": "T1685.004 / T1562.004",
         "objective": "Verify absence of unauthorized outbound WFP drop filters targeting telemetry endpoints and collector TLS egress, cleanly decoupled from third-party firewall profiles",
         "control_reference": "NIST SP 800-53 Rev.5 SC-7 / AU-12 / SI-4 (host firewall & WFP telemetry egress assurance)",
         "oscal_controls": ["sc-7", "au-12", "si-4"],
-        "compliance_refs": ["PCI-DSS 4.0.1: 10.2, 10.7.2", "SOC 2: CC7.2"],
         "consolidated_parent_check": "WIN-CMDLINE-WMI",
     },
     "WIN-T1685-005-USN-EVTX": {
         "slug": "t1685-005-usn-evtx",
         "rule_version": "t1685-005-usn-evtx-v2",
         "title": "Scenario 5: Indicators on Host Removal & USN Journal Truncation",
-        "mitre_attack": "T1685.005 / T1070.001",
         "objective": "Verify NTFS USN Change Journal liveness (FirstUsn <= NextUsn), in-range EVTX record continuity without penalizing circular rollover, and windowed Event 1102/104 clears",
         "control_reference": "NIST SP 800-53 Rev.5 AU-9 / AU-11 / SI-12 (NTFS USN journal & EVTX sequence continuity)",
         "oscal_controls": ["au-9", "au-11", "si-12"],
-        "compliance_refs": ["PCI-DSS 4.0.1: 10.2, 10.7.2", "PCI-DSS 4.0.1: 10.2.1", "SOC 2: CC7.2"],
         "consolidated_parent_check": "WIN-LSA-SSP-AUDIT",
     },
     "WIN-T1685-006-VBS-VTL1-BCD": {
         "slug": "t1685-006-vbs-vtl1-bcd",
         "rule_version": "t1685-006-vbs-vtl1-bcd-v2",
         "title": "Scenario 6: Boot Configuration & VBS / VTL 1 Downgrade",
-        "mitre_attack": "T1685.006 / T1562.001 / T1068",
         "objective": "Compare live Win32_DeviceGuard VTL 1 state against staged BCD hypervisorlaunchtype (treating explicit Off as drift while tolerating OS default omission) and UEFI Secure Boot",
         "control_reference": "NIST SP 800-53 Rev.5 SI-7 / CM-6 / SC-39 (VTL 0/1 boundary & BCD boot integrity)",
         "oscal_controls": ["si-7", "cm-6", "sc-39"],
-        "compliance_refs": ["PCI-DSS 4.0.1: 10.2, 10.7.2", "PCI-DSS 4.0.1: 10.2.1", "SOC 2: CC7.2"],
         "consolidated_parent_check": "WIN-KERNEL-PPL-HVCI",
     },
     "WIN-T1685-007-SAFEBOOT-BCD": {
         "slug": "t1685-007-safeboot-bcd",
         "rule_version": "t1685-007-safeboot-bcd-v2",
         "title": "Scenario 7: Safe Mode & Recovery Environment Boot Tampering",
-        "mitre_attack": "T1685.007 / T1562.009",
         "objective": "Inspect active BCD {current} elements for staged BcdOSLoaderBoolean_SafeBoot (0x25000080) flags and verify active EDR SafeBoot registry registrations",
         "control_reference": "NIST SP 800-53 Rev.5 CM-7 / SI-7 / AC-3 (Safe Mode boot-evasion & BCD staging detection)",
         "oscal_controls": ["cm-7", "si-7", "ac-3"],
-        "compliance_refs": ["PCI-DSS 4.0.1: 10.2, 10.7.2", "PCI-DSS 4.0.1: 10.2.1", "SOC 2: CC7.2"],
         "consolidated_parent_check": "WIN-KERNEL-PPL-HVCI",
     },
+}
+
+TEST_SPECS = {
+    cid: {
+        **spec,
+        "mitre_attack": CHECK_MAPPINGS[cid].mitre_attack_str,
+        "compliance_refs": list(CHECK_MAPPINGS[cid].compliance_refs),
+    }
+    for cid, spec in _BASE_TEST_SPECS.items()
 }
 
 WINDOWS_INTERNALS_CHECK_IDS = (
@@ -808,6 +790,8 @@ _DECIDERS = {
     "WIN-T1685-007-SAFEBOOT-BCD": _decide_t1685_007_safeboot_bcd,
 }
 
+ALL_REGISTERED_CHECK_IDS = tuple(_DECIDERS.keys())
+
 
 def decide_detailed(observation, test_id="WIN-4688-CANARY"):
     """Evidence gates precede any positive/negative assertion; returns (verdict, sorted_reason_codes, rationale)."""
@@ -851,8 +835,10 @@ def make_receipt(
         raise ValueError(f"Unsupported test_id: {test_id}")
     assert_no_floats(observation, path="$.observation")
     spec = TEST_SPECS[test_id]
+    mapping = CHECK_MAPPINGS[test_id]
     verdict, reason_codes, rationale = decide_detailed(observation, test_id=test_id)
-    comp_refs = list(spec.get("compliance_refs") or [])
+    comp_refs = list(mapping.compliance_refs)
+    structured_mitre = mapping.to_receipt_mitre()
     test_meta = {
         "id": test_id,
         "rule_version": spec["rule_version"],
@@ -878,6 +864,7 @@ def make_receipt(
         "created_at": utc_now(),
         "test": test_meta,
         "target": target_meta,
+        "mitre_attack": structured_mitre,
         "compliance_refs": comp_refs,
         "observation": observation,
         "verdict": verdict,
@@ -910,6 +897,25 @@ def validate_receipt(receipt):
     observation = receipt.get("observation")
     if not isinstance(observation, dict):
         return False, "INVALID_OBSERVATION: Missing or non-object observation payload"
+    top_mitre = receipt.get("mitre_attack")
+    if top_mitre is not None:
+        if (
+            not isinstance(top_mitre, dict)
+            or not isinstance(top_mitre.get("tactic"), str)
+            or not top_mitre["tactic"].strip()
+            or not isinstance(top_mitre.get("techniques"), list)
+            or not top_mitre["techniques"]
+        ):
+            return False, "INVALID_MITRE_METADATA: mitre_attack must contain tactic and non-empty techniques list"
+        for tech in top_mitre["techniques"]:
+            if (
+                not isinstance(tech, dict)
+                or not isinstance(tech.get("id"), str)
+                or not MITRE_TECHNIQUE_ID_RE.match(tech["id"])
+                or not isinstance(tech.get("name"), str)
+                or not tech["name"].strip()
+            ):
+                return False, "INVALID_MITRE_METADATA: Each technique must contain valid MITRE id and name"
     top_comp = receipt.get("compliance_refs")
     if top_comp is not None and (not isinstance(top_comp, list) or not all(isinstance(c, str) for c in top_comp)):
         return False, "INVALID_COMPLIANCE_REFS: compliance_refs must be a list of strings"

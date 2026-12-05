@@ -1,11 +1,20 @@
 """Static, self-contained HTML reports with OpenRouter-inspired aesthetic, Dark/Light theme, and Customer vs. MSSP role switcher."""
 from __future__ import annotations
+from collections.abc import Mapping, Sequence
 from html import escape
 import json
 from pathlib import Path
 import re
+from typing import Any
 from . import __version__
 from .core import TEST_SPECS, sanitize_client_label
+from .mappings import (
+    CHECK_MAPPINGS,
+    COMPARISON_DRIFT_CONTEXT,
+    INVENTORY_SECTION_MAPPINGS,
+    TECHNIQUE_NAME_INDEX,
+    compact_compliance_pills,
+)
 from .receipts import extract_unverified_receipt
 from .compare import bps_to_pct_str
 
@@ -640,6 +649,31 @@ details.remediation-drawer summary {
 .footer-crypto {
   word-break: break-all;
 }
+.score-box {
+  max-width: 460px;
+}
+.score-compliance {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 5px;
+  margin-top: 8px;
+}
+.section-hdr h3 {
+  margin: 0;
+  font-size: 16px;
+  letter-spacing: -0.01em;
+}
+.crosswalk-tech-list {
+  margin: 6px 0 0;
+  padding-left: 16px;
+  font-size: 11.5px;
+  color: var(--text-dim);
+  line-height: 1.45;
+}
+.crosswalk-tech-list li {
+  margin: 2px 0;
+}
 @page {
   size: letter portrait;
   margin: 10mm 12mm 14mm 12mm;
@@ -788,21 +822,70 @@ def mitre_url(tech_id: str) -> str:
     return f"https://attack.mitre.org/techniques/{clean_id}/"
 
 
-def render_mitre_badges(mitre_value: str | None, include_prefix: bool = True) -> str:
-    """Render one or more MITRE technique IDs (e.g. 'T1068 / T1562.001') as clickable external-link badges."""
+def _extract_mitre_entries(mitre_value: Any) -> list[tuple[str, str]]:
+    """Normalize structured MITRE dicts, MitreTechnique sequences, or strings into [(id, name)]."""
+    if not mitre_value:
+        return []
+    raw_items: list[Any]
+    if isinstance(mitre_value, Mapping):
+        if "id" in mitre_value:
+            raw_items = [mitre_value]
+        else:
+            techs = mitre_value.get("techniques")
+            raw_items = (
+                list(techs)
+                if isinstance(techs, Sequence) and not isinstance(techs, (str, bytes, bytearray))
+                else []
+            )
+    elif isinstance(mitre_value, Sequence) and not isinstance(mitre_value, (str, bytes, bytearray)):
+        raw_items = list(mitre_value)
+    else:
+        raw_items = [str(mitre_value)]
+
+    seen: set[str] = set()
+    entries: list[tuple[str, str]] = []
+    for item in raw_items:
+        if isinstance(item, Mapping):
+            tid = str(item.get("id", "")).strip().upper()
+            name = str(item.get("name", "")).strip() or TECHNIQUE_NAME_INDEX.get(tid, "")
+            if tid and tid not in seen:
+                seen.add(tid)
+                entries.append((tid, name))
+        elif hasattr(item, "id"):
+            tid = str(getattr(item, "id", "")).strip().upper()
+            name = str(getattr(item, "name", "")).strip() or TECHNIQUE_NAME_INDEX.get(tid, "")
+            if tid and tid not in seen:
+                seen.add(tid)
+                entries.append((tid, name))
+        else:
+            for tid in _MITRE_ID_RE.findall(str(item)):
+                norm = tid.upper()
+                if norm not in seen:
+                    seen.add(norm)
+                    entries.append((norm, TECHNIQUE_NAME_INDEX.get(norm, "")))
+    return entries
+
+
+def render_mitre_badges(mitre_value: Any, include_prefix: bool = True) -> str:
+    """Render structured MITRE objects or string technique IDs as clickable external-link badges."""
     if not mitre_value:
         return ""
-    raw = str(mitre_value).strip()
-    matches = _MITRE_ID_RE.findall(raw)
-    if not matches:
-        return escape(raw)
+    entries = _extract_mitre_entries(mitre_value)
+    if not entries:
+        if isinstance(mitre_value, (str, bytes)):
+            return escape(str(mitre_value).strip())
+        return ""
     badges = []
-    for tid in matches:
-        norm = tid.upper()
+    for norm, tech_name in entries:
         url = escape(mitre_url(norm))
+        title_attr = (
+            f"MITRE ATT&amp;CK {escape(norm)} — {escape(tech_name)} (opens documentation in a new tab)"
+            if tech_name
+            else f"Open MITRE ATT&amp;CK {escape(norm)} documentation in a new tab"
+        )
         badges.append(
             f'<a class="mitre-link" href="{url}" target="_blank" rel="noopener noreferrer" '
-            f'title="Open MITRE ATT&amp;CK {escape(norm)} documentation in a new tab">'
+            f'title="{title_attr}">'
             f'{escape(norm)}<span class="ext" aria-hidden="true">&#8599;</span></a>'
         )
     prefix = '<span class="mitre-label">MITRE</span> ' if include_prefix else ""
@@ -826,6 +909,86 @@ def render_compliance_badges(compliance_refs: list[str] | tuple[str, ...] | None
     if not pills:
         return ""
     return f'<span class="compliance-links">{"".join(pills)}</span>'
+
+
+def render_mssp_crosswalk_table(
+    crosswalk_rows: Sequence[Mapping[str, Any]],
+    include_drift_context: bool = False,
+) -> str:
+    """Render the MSSP Operations MITRE ATT&CK -> PCI-DSS v4.0.1 Crosswalk table."""
+    if not crosswalk_rows and not include_drift_context:
+        return ""
+
+    body_rows = []
+    for row in crosswalk_rows:
+        test_id = escape(str(row.get("test_id") or ""))
+        title = escape(str(row.get("title") or ""))
+        verdict_raw = str(row.get("verdict") or "INCONCLUSIVE").strip().upper()
+        verdict_cls = verdict_raw.lower() if verdict_raw in ("PASS", "FAIL", "INCONCLUSIVE") else "inconclusive"
+        tactic = str(row.get("tactic") or "").strip()
+        tactic_html = (
+            f'<div style="font-size:11.5px;font-weight:700;color:var(--text-muted);margin-bottom:4px">{escape(tactic)}</div>'
+            if tactic
+            else ""
+        )
+        mitre_val = row.get("mitre")
+        entries = _extract_mitre_entries(mitre_val)
+        mitre_badges_html = render_mitre_badges(mitre_val, include_prefix=False)
+        tech_items = "".join(
+            f'<li><span class="mono">{escape(tid)}</span> — {escape(name)}</li>'
+            for tid, name in entries
+            if name
+        )
+        tech_list_html = f'<ul class="crosswalk-tech-list">{tech_items}</ul>' if tech_items else ""
+        all_refs = list(row.get("pci_dss_refs") or ()) + list(row.get("soc2_refs") or ())
+        controls_html = render_compliance_badges(all_refs)
+
+        body_rows.append(
+            f"<tr>"
+            f'<td><div class="mono" style="font-weight:800;color:var(--cyan)">{test_id}</div>'
+            f'<div style="font-size:12px;color:var(--text-muted);margin-top:2px">{title}</div></td>'
+            f'<td><span class="pill {verdict_cls}"><strong>{escape(verdict_raw)}</strong></span></td>'
+            f"<td>{tactic_html}<div>{mitre_badges_html}</div>{tech_list_html}</td>"
+            f"<td>{controls_html}</td>"
+            f"</tr>"
+        )
+
+    drift_html = ""
+    if include_drift_context:
+        drift_tech_badges = render_mitre_badges(COMPARISON_DRIFT_CONTEXT["techniques"], include_prefix=False)
+        drift_refs = list(COMPARISON_DRIFT_CONTEXT["pci_dss_refs"]) + list(COMPARISON_DRIFT_CONTEXT["soc2_refs"])
+        drift_comp_badges = render_compliance_badges(drift_refs)
+        drift_note = escape(str(COMPARISON_DRIFT_CONTEXT["note"]))
+        drift_html = (
+            f'<div class="notice crosswalk-drift-note" style="margin-top:12px">'
+            f'<b>Post-Change / Comparison Drift Context</b> '
+            f'<div style="margin:6px 0;display:flex;flex-wrap:wrap;gap:8px;align-items:center">'
+            f"{drift_tech_badges}{drift_comp_badges}"
+            f"</div>"
+            f'<p style="margin:4px 0 0">{drift_note}</p>'
+            f"</div>"
+        )
+
+    return (
+        f'<section class="crosswalk-section" aria-label="MITRE ATT&amp;CK to PCI-DSS v4.0.1 Crosswalk">'
+        f'<div class="section-hdr" style="margin-top:22px">'
+        f"<h3>MITRE ATT&amp;CK &rarr; PCI-DSS v4.0.1 Crosswalk</h3>"
+        f'<span style="font-size:12px;color:var(--text-muted)">Check-level ATT&amp;CK tactics/techniques mapped to audited PCI-DSS v4.0.1 &amp; SOC 2 controls</span>'
+        f"</div>"
+        f'<div class="table-wrap">'
+        f'<table class="crosswalk-table">'
+        f"<thead><tr>"
+        f'<th style="width:22%">Verimetry Check</th>'
+        f'<th style="width:12%">Verdict</th>'
+        f'<th style="width:34%">MITRE ATT&amp;CK Tactic &amp; Techniques</th>'
+        f'<th style="width:32%">PCI-DSS v4.0.1 &amp; SOC 2 Controls</th>'
+        f"</tr></thead>"
+        f'<tbody>{"".join(body_rows)}</tbody>'
+        f"</table>"
+        f"</div>"
+        f"{drift_html}"
+        f"</section>"
+    )
 
 
 CHECK_REMEDIATION_GUIDANCE: dict[str, dict[str, str]] = {
@@ -1218,6 +1381,8 @@ def build_report(packages, output, persona="both", client=None):
     counts = {"PASS": 0, "FAIL": 0, "INCONCLUSIVE": 0}
     customer_cards = []
     mssp_rows = []
+    crosswalk_rows: list[dict[str, Any]] = []
+    all_comp_refs: list[str] = []
     hosts = []
     timestamps = []
     first_sha = ""
@@ -1252,17 +1417,43 @@ def build_report(packages, output, persona="both", client=None):
         test_id_raw = test.get("id", "WIN-4688-CANARY")
         test_id = escape(test_id_raw)
         rule_ver = escape(test.get("rule_version", "v1"))
-        title = escape(test.get("title") or target_raw)
-        mitre = test.get("mitre_attack")
-        badge = f' · {render_mitre_badges(mitre)}' if mitre else ""
-        comp_refs = (
+        title_raw = test.get("title") or target_raw
+        title = escape(title_raw)
+        mapping = CHECK_MAPPINGS.get(test_id_raw)
+        mitre_raw = r.get("mitre_attack")
+        mitre_src = mitre_raw or test.get("mitre_attack") or (mapping.to_receipt_mitre() if mapping else None)
+        tactic = (
+            str(mitre_raw.get("tactic") or "")
+            if isinstance(mitre_raw, Mapping)
+            else (mapping.tactic if mapping else "")
+        )
+        badge = f' · {render_mitre_badges(mitre_src)}' if mitre_src else ""
+        comp_refs = list(
             r.get("compliance_refs")
             or test.get("compliance_refs")
             or TEST_SPECS.get(test_id_raw, {}).get("compliance_refs")
-            or []
+            or (mapping.compliance_refs if mapping else ())
+        )
+        all_comp_refs.extend(comp_refs)
+        pci_refs = [ref for ref in comp_refs if str(ref).strip().upper().startswith("PCI")]
+        soc2_refs = [ref for ref in comp_refs if "SOC 2" in str(ref).upper() or str(ref).strip().upper().startswith("SOC2")]
+        if mapping and not pci_refs and not soc2_refs:
+            pci_refs = list(mapping.pci_dss_refs)
+            soc2_refs = list(mapping.soc2_refs)
+        crosswalk_rows.append(
+            {
+                "test_id": test_id_raw,
+                "title": title_raw,
+                "verdict": verdict,
+                "tactic": tactic,
+                "mitre": mitre_src,
+                "pci_dss_refs": pci_refs,
+                "soc2_refs": soc2_refs,
+            }
         )
         comp_html = render_compliance_badges(comp_refs)
         comp_row_html = f'<div style="margin-top:4px">{comp_html}</div>' if comp_html else ""
+        cust_comp_html = render_compliance_badges(compact_compliance_pills(comp_refs))
         host_line = f'<div class="mono" style="font-size:12px;color:var(--text-dim)">Host: {target}</div>' if test.get("title") else ""
 
         pb = _check_playbook(test_id_raw, verdict, r.get("rationale", ""))
@@ -1275,10 +1466,12 @@ def build_report(packages, output, persona="both", client=None):
         customer_cards.append(
             f'<article class="card {verdict.lower()}">'
             f'<div class="eyebrow"><span>{mode}</span> · <span>{test_id}</span>{badge}</div>'
-            f'{comp_row_html}'
             f'<h2>{title}</h2>'
             f'{host_line}'
-            f'<div><span class="pill {verdict.lower()}"><strong>{verdict}</strong></span></div>'
+            f'<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">'
+            f'<span class="pill {verdict.lower()}"><strong>{verdict}</strong></span>'
+            f'{cust_comp_html}'
+            f'</div>'
             f'<div class="biz-headline">{biz_headline}</div>'
             f'<p>{biz_customer}</p>'
             f'<div class="impact-box"><b>Observed Evidence Rule:</b> {rationale}</div>'
@@ -1292,7 +1485,7 @@ def build_report(packages, output, persona="both", client=None):
             f'<td><div class="mono" style="font-weight:800;color:var(--cyan)">{test_id}</div>'
             f'<div style="font-weight:700;margin:4px 0">{title}</div>'
             f'<div style="font-size:12px;color:var(--text-dim)">Rule: <code class="mono">{rule_ver}</code> · Host: {target}</div>'
-            f'<div style="margin-top:6px">{render_mitre_badges(mitre) if mitre else ""}</div>'
+            f'<div style="margin-top:6px">{render_mitre_badges(mitre_src) if mitre_src else ""}</div>'
             f'{comp_row_html}</td>'
             f'<td><span class="pill {verdict.lower()}"><strong>{verdict}</strong></span>'
             f'<div style="font-size:13px;margin:8px 0;color:var(--text)">{rationale}</div>'
@@ -1321,6 +1514,9 @@ def build_report(packages, output, persona="both", client=None):
 
     cust_checked = "checked" if persona in ("both", "customer") else ""
     mssp_checked = "checked" if persona == "mssp" else ""
+    hero_comp_pills = compact_compliance_pills(all_comp_refs)
+    hero_comp_html = f'<div class="score-compliance">{render_compliance_badges(hero_comp_pills)}</div>' if hero_comp_pills else ""
+    crosswalk_html = render_mssp_crosswalk_table(crosswalk_rows)
 
     markup = f'''<!doctype html><html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{page_title}</title><style>{_OPENROUTER_DESIGN_CSS}</style></head><body>
 <input class="view-radio" type="radio" name="role_view" id="role-customer" {cust_checked}>
@@ -1355,6 +1551,7 @@ def build_report(packages, output, persona="both", client=None):
         <div class="score-lbl">Verified Telemetry Coverage</div>
         <div class="score-num" style="color:var(--pass)">{pass_pct}%</div>
         <div class="mono" style="font-size:12px;color:var(--text-muted)">PASS <b>{counts['PASS']}</b> · FAIL <b>{counts['FAIL']}</b> · INCONCLUSIVE <b>{counts['INCONCLUSIVE']}</b></div>
+        {hero_comp_html}
       </div>
     </div>
     <div class="sparkbar" aria-label="Verdict Distribution">
@@ -1420,6 +1617,7 @@ def build_report(packages, output, persona="both", client=None):
         <tbody>{''.join(mssp_rows)}</tbody>
       </table>
     </div>
+    {crosswalk_html}
   </section>
 
   <div class="notice"><b>Verification boundary</b><p style="margin:6px 0 0">Every result is limited to the recorded test conditions. A signature protects receipt integrity, not sensor independence. Synthetic observations are clearly marked and must not be presented as live host evidence. Independently verify exported JSON with the separately distributed trusted public key.</p></div>
@@ -1487,14 +1685,14 @@ def build_inventory_report(inventory, output, persona="both", client=None):
             'os', 'Your Windows version', True,
             f"This machine reports <b>{clean(osdata.get('Caption'))}</b>, build <b>{clean(osdata.get('BuildNumber'))}</b>.",
             'This identifies the installed operating system; it is not a security rating.',
-            'T1082', 'Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber',
+            INVENTORY_SECTION_MAPPINGS['os'], 'Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber',
         )
     else:
         add_section(
             'os', 'Your Windows version', False,
             'We could not read the operating system details.',
             'No conclusion about Windows security can be made from this missing information.',
-            'T1082', 'Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber',
+            INVENTORY_SECTION_MAPPINGS['os'], 'Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber',
         )
 
     defender = read('defender')
@@ -1509,14 +1707,14 @@ def build_inventory_report(inventory, output, persona="both", client=None):
             'defender', 'Microsoft Defender', True,
             f"Windows reports antivirus as <b>{av_word}</b> and real-time protection as <b>{rt_word}</b>.",
             'Reported configuration is not proof that Defender detects every threat.',
-            'T1562.001', 'Get-MpComputerStatus | Select-Object AntivirusEnabled,RealTimeProtectionEnabled,IoavProtectionEnabled',
+            INVENTORY_SECTION_MAPPINGS['defender'], 'Get-MpComputerStatus | Select-Object AntivirusEnabled,RealTimeProtectionEnabled,IoavProtectionEnabled',
         )
     else:
         add_section(
             'defender', 'Microsoft Defender', False,
             'Defender status was not accessible or was not reported.',
             'This does not mean Defender is turned off.',
-            'T1562.001', 'Get-MpComputerStatus | Select-Object AntivirusEnabled,RealTimeProtectionEnabled,IoavProtectionEnabled',
+            INVENTORY_SECTION_MAPPINGS['defender'], 'Get-MpComputerStatus | Select-Object AntivirusEnabled,RealTimeProtectionEnabled,IoavProtectionEnabled',
         )
 
     fw = read('firewall')
@@ -1533,14 +1731,14 @@ def build_inventory_report(inventory, output, persona="both", client=None):
             'firewall', 'Windows Firewall', True,
             'Windows reports these firewall profile settings: ' + ('; '.join(profiles) or 'No profile details') + '.',
             'These are configuration readings, not proof that every network connection is protected.',
-            'T1562.004', 'Get-NetFirewallProfile | Select-Object Name,Enabled,DefaultInboundAction',
+            INVENTORY_SECTION_MAPPINGS['firewall'], 'Get-NetFirewallProfile | Select-Object Name,Enabled,DefaultInboundAction',
         )
     else:
         add_section(
             'firewall', 'Windows Firewall', False,
             'The firewall profile settings could not be read.',
             'Do not interpret missing data as firewall failure.',
-            'T1562.004', 'Get-NetFirewallProfile | Select-Object Name,Enabled,DefaultInboundAction',
+            INVENTORY_SECTION_MAPPINGS['firewall'], 'Get-NetFirewallProfile | Select-Object Name,Enabled,DefaultInboundAction',
         )
 
     fixes = read('hotfixes')
@@ -1551,14 +1749,14 @@ def build_inventory_report(inventory, output, persona="both", client=None):
             'hotfixes', 'Recorded Windows updates', True,
             f'The collector returned <b>{len(fixes)}</b> recent hotfix record(s).',
             'This is not a full vulnerability or missing-patch scan.',
-            'T1068', 'Get-HotFix | Sort-Object InstalledOn -Descending | Select-Object -First 10',
+            INVENTORY_SECTION_MAPPINGS['hotfixes'], 'Get-HotFix | Sort-Object InstalledOn -Descending | Select-Object -First 10',
         )
     else:
         add_section(
             'hotfixes', 'Recorded Windows updates', False,
             'Recent hotfix records could not be retrieved.',
             'No patch-compliance conclusion is available.',
-            'T1068', 'Get-HotFix | Sort-Object InstalledOn -Descending | Select-Object -First 10',
+            INVENTORY_SECTION_MAPPINGS['hotfixes'], 'Get-HotFix | Sort-Object InstalledOn -Descending | Select-Object -First 10',
         )
 
     audit = read('audit_process_creation')
@@ -1567,14 +1765,14 @@ def build_inventory_report(inventory, output, persona="both", client=None):
             'audit_process_creation', 'Process-creation auditing', True,
             'Windows returned the process-creation audit policy configuration.',
             'Open the Technical evidence tab to see the exact policy output. A live canary assessment is needed to test whether a process event can actually be observed.',
-            'T1059 / T1047', 'auditpol /get /subcategory:"{0cce922b-69ae-11d9-bed3-505054503030}" /r',
+            INVENTORY_SECTION_MAPPINGS['audit_process_creation'], 'auditpol /get /subcategory:"{0cce922b-69ae-11d9-bed3-505054503030}" /r',
         )
     else:
         add_section(
             'audit_process_creation', 'Process-creation auditing', False,
             'The process-creation audit policy was not accessible.',
             'A missing policy reading does not prove that audit events are absent.',
-            'T1059 / T1047', 'auditpol /get /subcategory:"{0cce922b-69ae-11d9-bed3-505054503030}" /r',
+            INVENTORY_SECTION_MAPPINGS['audit_process_creation'], 'auditpol /get /subcategory:"{0cce922b-69ae-11d9-bed3-505054503030}" /r',
         )
 
     status = clean(inventory.get('status', 'unknown'))
@@ -1737,18 +1935,53 @@ def build_comparison_report(signed_package, output, persona="both", client=None)
 
     customer_cards = []
     mssp_rows = []
+    crosswalk_rows: list[dict[str, Any]] = []
+    all_comp_refs: list[str] = list(
+        receipt.get("compliance_refs")
+        or CHECK_MAPPINGS["WIN-ASSURANCE-COMPARE"].compliance_refs
+    )
     for item in transitions:
         tid_raw = str(item.get("test_id", ""))
         tid = escape(tid_raw)
-        title = escape(str(item.get("title", "")))
-        mitre_raw = str(item.get("mitre_attack", ""))
-        mitre_html = render_mitre_badges(mitre_raw)
-        comp_refs = item.get("compliance_refs") or TEST_SPECS.get(tid_raw, {}).get("compliance_refs") or []
+        title_raw = str(item.get("title", ""))
+        title = escape(title_raw)
+        mapping = CHECK_MAPPINGS.get(tid_raw)
+        mitre_src = item.get("mitre_techniques") or item.get("mitre_attack") or (mapping.to_receipt_mitre() if mapping else "")
+        tactic = str(item.get("mitre_tactic") or (mapping.tactic if mapping else ""))
+        mitre_html = render_mitre_badges(mitre_src)
+        comp_refs = list(
+            item.get("compliance_refs")
+            or TEST_SPECS.get(tid_raw, {}).get("compliance_refs")
+            or (mapping.compliance_refs if mapping else ())
+        )
+        all_comp_refs.extend(comp_refs)
+        pci_refs = list(
+            item.get("pci_dss_refs")
+            or [ref for ref in comp_refs if str(ref).strip().upper().startswith("PCI")]
+            or (mapping.pci_dss_refs if mapping else ())
+        )
+        soc2_refs = list(
+            item.get("soc2_refs")
+            or [ref for ref in comp_refs if "SOC 2" in str(ref).upper() or str(ref).strip().upper().startswith("SOC2")]
+            or (mapping.soc2_refs if mapping else ())
+        )
         comp_html = render_compliance_badges(comp_refs)
         comp_row_html = f'<div style="margin-top:4px">{comp_html}</div>' if comp_html else ""
+        cust_comp_html = render_compliance_badges(compact_compliance_pills(comp_refs))
         bv = escape(str(item.get("before_verdict", "")))
         av_raw = str(item.get("after_verdict", "INCONCLUSIVE"))
         av = escape(av_raw)
+        crosswalk_rows.append(
+            {
+                "test_id": tid_raw,
+                "title": title_raw,
+                "verdict": av_raw,
+                "tactic": tactic,
+                "mitre": mitre_src,
+                "pci_dss_refs": pci_refs,
+                "soc2_refs": soc2_refs,
+            }
+        )
         t_cls_key = str(item.get("transition_class", ""))
         cls_text, cls_style = class_labels.get(t_cls_key, (escape(t_cls_key.upper()), "badge-inc"))
         b_rat = escape(str(item.get("before_rationale", "")))
@@ -1767,12 +2000,12 @@ def build_comparison_report(signed_package, output, persona="both", client=None)
         customer_cards.append(
             f'<article class="card {av_raw.lower()}">'
             f'<div class="eyebrow"><span>{tid}</span> · {mitre_html}</div>'
-            f'{comp_row_html}'
             f'<h2>{title}</h2>'
             f'<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">'
             f'<span class="pill {bv.lower()}">{bv}</span> <span style="color:var(--text-dim)">&rarr;</span> '
             f'<span class="pill {av.lower()}"><strong>{av}</strong></span>'
             f'<span class="tbadge {cls_style}" style="margin:0">{cls_text}</span>'
+            f'{cust_comp_html}'
             f'</div>'
             f'<div class="biz-headline">{biz_headline}</div>'
             f'<p>{impact}</p>'
@@ -1814,6 +2047,9 @@ def build_comparison_report(signed_package, output, persona="both", client=None)
 
     cust_checked = "checked" if persona in ("both", "customer") else ""
     mssp_checked = "checked" if persona == "mssp" else ""
+    hero_comp_pills = compact_compliance_pills(all_comp_refs)
+    hero_comp_html = f'<div class="score-compliance">{render_compliance_badges(hero_comp_pills)}</div>' if hero_comp_pills else ""
+    crosswalk_html = render_mssp_crosswalk_table(crosswalk_rows, include_drift_context=True)
 
     pass_after_pct = round((int(metrics.get("after_pass_count", 0) or 0) / max(total, 1)) * 100.0, 1)
     fail_after_pct = round((int(metrics.get("after_fail_count", 0) or 0) / max(total, 1)) * 100.0, 1)
@@ -1853,6 +2089,7 @@ def build_comparison_report(signed_package, output, persona="both", client=None)
         <div class="score-lbl">Verified Telemetry Coverage</div>
         <div class="score-num" style="color:var(--pass)">{b_cov_str} &rarr; {a_cov_str}</div>
         <div class="mono" style="font-size:12px;color:var(--text-muted)">Delta Verdict: <span class="pill {overall_verdict.lower()}">{overall_verdict}</span></div>
+        {hero_comp_html}
       </div>
     </div>
     <div class="sparkbar" aria-label="Post-Comparison Verdict Distribution">
@@ -1931,6 +2168,7 @@ def build_comparison_report(signed_package, output, persona="both", client=None)
         </tbody>
       </table>
     </div>
+    {crosswalk_html}
     <details class="drawer" open><summary>Signed DSSE Delta Receipt &amp; Cryptographic Chain of Custody (JSON)</summary><pre class="raw-block">{raw_json}</pre></details>
   </section>
 

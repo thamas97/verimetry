@@ -1,7 +1,7 @@
 # Verimetry — Evidence Before Assurance
 
 [![PyPI](https://img.shields.io/pypi/v/verimetry?style=flat-square&color=0ea5e9)](https://pypi.org/project/verimetry/)
-![Tests](https://img.shields.io/badge/tests-73%20passing-10b981?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-77%20passing-10b981?style=flat-square)
 ![Python](https://img.shields.io/badge/python-3.11%2B-38bdf8?style=flat-square)
 ![Runtime Dependencies](https://img.shields.io/badge/runtime%20deps-1%20(cryptography)-6366f1?style=flat-square)
 ![Drivers](https://img.shields.io/badge/kernel%20drivers-0-10b981?style=flat-square)
@@ -16,12 +16,13 @@ Verimetry checks whether a Windows host is silently dropping security telemetry 
 
 ## 60-Second Live Windows Test
 
-Run inside a disposable test VM or a Windows 10/11 / Server host you are authorized to assess (v1.0.1+ includes the native stdlib `tkinter` GUI):
+Run inside a disposable test VM or a Windows 10/11 / Server host you are authorized to assess (`v1.0.1+` includes the native stdlib `tkinter` GUI; `v1.0.3+` includes the full MITRE ATT&CK → PCI-DSS v4.0.1 & SOC 2 crosswalk):
 
-1. **Install from PyPI:**
+1. **Install (or upgrade) from PyPI:**
    ```powershell
-   py -3 -m venv .venv; .\.venv\Scripts\Activate.ps1; python -m pip install verimetry
+   py -3 -m venv .venv; .\.venv\Scripts\Activate.ps1; python -m pip install --upgrade verimetry
    ```
+   Already installed `v1.0.1` or `v1.0.2`? Activate your existing `.venv` and upgrade: `.\.venv\Scripts\Activate.ps1; python -m pip install --upgrade verimetry`
 2. **Launch the guided GUI:**
    ```powershell
    python -m verimetry gui
@@ -77,7 +78,7 @@ python -m verimetry verify --receipt .\evidence-comparison\comparison-receipt.js
 
 ```bash
 python3 -m pip install -e ".[dev]"
-pytest -q                                              # 69/69 tests passing (incl. test_vectors/)
+pytest -q                                              # 77/77 tests passing (incl. test_vectors/)
 python3 -m verimetry verify \
   --receipt ./docs/sample-pack/sample-comparison-receipt.json \
   --public ./docs/sample-pack/sample-signer.pub.pem \
