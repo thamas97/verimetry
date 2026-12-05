@@ -1209,6 +1209,206 @@ def test_gui_step1_step2_different_admin_sid_fallback_and_cleanup(tmp_path, monk
     assert unrelated.exists() and unrelated.read_text(encoding="utf-8") == "do not delete"
 
 
+def test_v100_backward_compatible_verification_without_new_fields(tmp_path):
+    """Existing v1.0.0 receipts and golden vectors lacking compliance_refs or target.client must still verify."""
+    root = Path(__file__).resolve().parent.parent
+    tv_dir = root / "test_vectors"
+    tv_pub = tv_dir / "test-signer.pub.pem"
+
+    ok_r, msg_r = verify(
+        (tv_dir / "valid_receipt_v1.dsse.json").read_text(encoding="utf-8"),
+        tv_pub,
+        expected_nonce="verimetry-vector-nonce-2026-01",
+    )
+    assert ok_r, msg_r
+
+    ok_c, msg_c = verify(
+        (tv_dir / "valid_compare_v1.dsse.json").read_text(encoding="utf-8"),
+        tv_pub,
+        expected_nonce="verimetry-compare-nonce-2026-01",
+    )
+    assert ok_c, msg_c
+
+    sample_dir = root / "docs" / "sample-pack"
+    ok_s, msg_s = verify(
+        (sample_dir / "sample-comparison-receipt.json").read_text(encoding="utf-8"),
+        sample_dir / "sample-signer.pub.pem",
+    )
+    assert ok_s, msg_s
+
+    # Construct a strict v1.0.0-shaped receipt omitting compliance_refs and target.client
+    priv = tmp_path / "legacy.pem"
+    pub = init_keys(priv)
+    legacy_rec = make_receipt("LEGACY-HOST", internals_observation("WIN-LSA-SSP-AUDIT", "FAIL"), "live-host", test_id="WIN-LSA-SSP-AUDIT")
+    legacy_rec.pop("compliance_refs", None)
+    legacy_rec["test"].pop("compliance_refs", None)
+    legacy_rec["target"].pop("client", None)
+    assert validate_receipt(legacy_rec)[0]
+
+    signed_legacy = sign(legacy_rec, priv)
+    ok_l, msg_l = verify(signed_legacy, pub)
+    assert ok_l, msg_l
+
+    # Invalid types for optional v1.0.1 fields must fail closed
+    bad_comp = sign(make_receipt("LEGACY-HOST", internals_observation("WIN-ETW-INTEGRITY", "PASS"), "live-host", test_id="WIN-ETW-INTEGRITY"), priv)
+    tampered_comp = _tamper_dsse_payload(bad_comp, lambda r: r.__setitem__("compliance_refs", [123]))
+    # Even if signed with invalid compliance_refs directly:
+    bad_rec_obj = copy.deepcopy(legacy_rec)
+    bad_rec_obj["compliance_refs"] = [123]
+    ok_bad_comp, msg_bad_comp = validate_receipt(bad_rec_obj)
+    assert not ok_bad_comp and "INVALID_COMPLIANCE_REFS" in msg_bad_comp
+
+    bad_client_obj = copy.deepcopy(legacy_rec)
+    bad_client_obj["target"]["client"] = 456
+    ok_bad_cli, msg_bad_cli = validate_receipt(bad_client_obj)
+    assert not ok_bad_cli and "INVALID_CLIENT_LABEL" in msg_bad_cli
+    assert not verify(tampered_comp, pub)[0]
 
 
+def test_compliance_refs_pci_dss_and_soc2_in_receipts_and_reports(tmp_path):
+    """Receipts and both Customer/MSSP report views must render PCI-DSS 4.0.1 and SOC 2 mappings."""
+    demo_dir = tmp_path / "demo-comp"
+    cli.main(["demo", "--suite", "internals", "--out", str(demo_dir)])
+    pub = demo_dir / "signer.pub.pem"
 
+    for tid in WINDOWS_INTERNALS_CHECK_IDS:
+        slug = TEST_SPECS[tid]["slug"]
+        pack = json.loads((demo_dir / f"receipt-{slug}.json").read_text(encoding="utf-8"))
+        assert verify(pack, pub)[0]
+        rec, _sha, _kid, _pt = extract_unverified_receipt(pack)
+        assert_no_floats(rec)
+        refs = rec.get("compliance_refs")
+        assert isinstance(refs, list)
+        assert "PCI-DSS 4.0.1: 10.2, 10.7.2" in refs
+        assert "SOC 2: CC7.2" in refs
+        assert rec["test"]["compliance_refs"] == refs
+        if tid in ("WIN-KERNEL-PPL-HVCI", "WIN-XPROC-HANDLE", "WIN-LSA-SSP-AUDIT"):
+            assert "PCI-DSS 4.0.1: 10.2.1" in refs
+
+    rep_html = (demo_dir / "report.html").read_text(encoding="utf-8")
+    customer_part, rest = rep_html.split('aria-label="MSSP Operations View"', 1)
+    assert "PCI-DSS 4.0.1: 10.2, 10.7.2" in customer_part
+    assert "PCI-DSS 4.0.1: 10.2.1" in customer_part
+    assert "SOC 2: CC7.2" in customer_part
+    assert "PCI-DSS 4.0.1: 10.2, 10.7.2" in rest
+    assert "PCI-DSS 4.0.1: 10.2.1" in rest
+    assert "SOC 2: CC7.2" in rest
+
+    # Compare report must also carry compliance pills in both views
+    b_dir = tmp_path / "b-comp"
+    a_dir = tmp_path / "a-comp"
+    c_dir = tmp_path / "c-comp"
+    _write_run_dir(b_dir, {tid: "INCONCLUSIVE" for tid in WINDOWS_INTERNALS_CHECK_IDS}, "2026-12-04T10:00:00+00:00")
+    _write_run_dir(
+        a_dir,
+        {
+            "WIN-ETW-INTEGRITY": "FAIL",
+            "WIN-KERNEL-PPL-HVCI": "PASS",
+            "WIN-XPROC-HANDLE": "INCONCLUSIVE",
+            "WIN-LSA-SSP-AUDIT": "FAIL",
+            "WIN-CMDLINE-WMI": "PASS",
+        },
+        "2026-12-04T10:15:00+00:00",
+    )
+    cli.main(["compare", "--before", str(b_dir), "--after", str(a_dir), "--out", str(c_dir)])
+    cmp_rec, _sha, _kid, _pt = extract_unverified_receipt(
+        json.loads((c_dir / "comparison-receipt.json").read_text(encoding="utf-8"))
+    )
+    assert "PCI-DSS 4.0.1: 10.2, 10.7.2" in cmp_rec["compliance_refs"]
+    assert "SOC 2: CC7.2" in cmp_rec["compliance_refs"]
+    cmp_html = (c_dir / "comparison-report.html").read_text(encoding="utf-8")
+    cmp_cust, cmp_mssp = cmp_html.split('aria-label="MSSP Operations View"', 1)
+    assert "PCI-DSS 4.0.1: 10.2, 10.7.2" in cmp_cust
+    assert "SOC 2: CC7.2" in cmp_cust
+    assert "PCI-DSS 4.0.1: 10.2.1" in cmp_mssp
+
+
+def test_mssp_remediation_details_and_why_inconclusive_cards(tmp_path):
+    """MSSP Operations View must render collapsed Remediation <details> on FAIL and Why Inconclusive cards on INCONCLUSIVE."""
+    demo_dir = tmp_path / "demo-remed"
+    cli.main(["demo", "--suite", "internals", "--out", str(demo_dir)])
+    rep_html = (demo_dir / "report.html").read_text(encoding="utf-8")
+    mssp_section = rep_html.split('aria-label="MSSP Operations View"', 1)[1].split('<div class="notice">', 1)[0]
+
+    # FAIL checks render collapsed <details class="drawer remediation-drawer"><summary>Remediation</summary> (no open attr)
+    assert '<details class="drawer remediation-drawer"><summary>Remediation</summary>' in mssp_section
+    assert '<details class="drawer remediation-drawer" open' not in mssp_section
+    assert "GPO / Registry Path:" in mssp_section
+    assert "auditpol /set /subcategory:" in mssp_section
+    assert "copyVerimetryText(this," in mssp_section
+
+    # INCONCLUSIVE checks render explicit Why Inconclusive guidance explaining precondition
+    assert "Why Inconclusive" in mssp_section
+    assert 'class="why-inconclusive-card"' in mssp_section
+    assert "advapi32!AuditQuerySystemPolicy" in mssp_section
+
+
+def test_client_flag_xss_escaping_gui_passthrough_and_print_css(tmp_path, monkeypatch):
+    """--client and GUI Client field must store clean text in receipts, escape HTML in reports, and include 1-page print CSS."""
+    from verimetry import gui
+
+    xss_client = 'Acme <script>alert("xss")</script> & Partners'
+    escaped_client = 'Acme &lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt; &amp; Partners'
+
+    # 1. Mocked live assess CLI --client
+    monkeypatch.setattr(
+        cli,
+        "collect",
+        lambda: {"kind": "real-windows-inventory", "collected_at": "2026-12-04T10:00:00Z", "status": "observed", "sections": {}},
+    )
+    fake_results = [
+        (TEST_SPECS[tid]["slug"], tid, internals_observation(tid, out_state))
+        for tid, out_state in zip(WINDOWS_INTERNALS_CHECK_IDS, ("PASS", "FAIL", "INCONCLUSIVE", "PASS", "FAIL"))
+    ]
+    monkeypatch.setattr(windows, "run_all_internals_checks", lambda window_seconds=4, selected=None: fake_results)
+
+    assess_dir = tmp_path / "assess-client"
+    cli.main(["assess", "--out", str(assess_dir), "--client", xss_client])
+    pub = assess_dir / "signer.pub.pem"
+
+    sample_rec_pack = json.loads((assess_dir / "receipt-etw-integrity.json").read_text(encoding="utf-8"))
+    ok, why = verify(sample_rec_pack, pub)
+    assert ok, why
+    decoded_rec, _sha, _kid, _pt = extract_unverified_receipt(sample_rec_pack)
+    assert decoded_rec["target"]["client"] == xss_client
+
+    for html_file in (assess_dir / "report.html", assess_dir / "inventory-report.html"):
+        html_text = html_file.read_text(encoding="utf-8")
+        assert escaped_client in html_text
+        assert "<script>alert" not in html_text
+
+    # 2. Report print CSS and cryptographic footer checks
+    rep_html = (assess_dir / "report.html").read_text(encoding="utf-8")
+    assert "@media print" in rep_html
+    assert "print-color-adjust: exact !important;" in rep_html
+    assert ".panel-customer {" in rep_html and "display: block !important;" in rep_html
+    assert "Ed25519 Public Key Fingerprint:" in rep_html
+    assert "Receipt SHA-256:" in rep_html
+
+    # 3. GUI Step 1 -> Step 2 backend client passthrough & UAC relaunch forwarding
+    gui_work = tmp_path / "gui-client"
+    s1 = gui.run_step1_baseline(gui_work, live=False, client=xss_client)
+    assert s1["checks"][0]["client"] == xss_client
+    s2 = gui.run_step2_elevated_and_compare(gui_work, live=False, client=xss_client)
+    cmp_pack = json.loads(Path(s2["comparison_receipt_path"]).read_text(encoding="utf-8"))
+    assert verify(cmp_pack, Path(s2["comparison_pub_path"]))[0]
+    cmp_rec, _csha, _ckid, _cpt = extract_unverified_receipt(cmp_pack)
+    assert cmp_rec["target"]["client"] == xss_client
+    cmp_html = Path(s2["comparison_report_path"]).read_text(encoding="utf-8")
+    assert escaped_client in cmp_html
+    assert "<script>alert" not in cmp_html
+    assert "@media print" in cmp_html
+    assert "Ed25519 Public Key Fingerprint:" in cmp_html
+
+    # Check UAC relaunch includes --client when specified
+    uac_calls = []
+    monkeypatch.setattr(gui.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(
+        gui.ctypes,
+        "windll",
+        SimpleNamespace(shell32=SimpleNamespace(ShellExecuteW=lambda *a: (uac_calls.append(a), 42)[1])),
+        raising=False,
+    )
+    ok_uac, _msg = gui.relaunch_as_admin(workdir=gui_work, client="Acme Corp")
+    assert ok_uac
+    assert "--client" in uac_calls[0][3] and "Acme Corp" in uac_calls[0][3]

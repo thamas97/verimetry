@@ -19,6 +19,7 @@ TEST_SPECS = {
         "objective": "Verify process creation telemetry for one harmless child process",
         "control_reference": "NIST SP 800-53 Rev.5 AU-12 (illustrative mapping; not a full control assessment)",
         "oscal_controls": ["au-12"],
+        "compliance_refs": ["PCI-DSS 4.0.1: 10.2, 10.7.2", "SOC 2: CC7.2"],
     },
     "WIN-ETW-INTEGRITY": {
         "slug": "etw-integrity",
@@ -28,6 +29,7 @@ TEST_SPECS = {
         "objective": "Verify active user-mode ETW sessions (EventLog-System, DiagTrack-Listener) and benign marker pipeline delivery",
         "control_reference": "NIST SP 800-53 Rev.5 AU-9 / AU-12 (illustrative mapping; not a full control assessment)",
         "oscal_controls": ["au-9", "au-12"],
+        "compliance_refs": ["PCI-DSS 4.0.1: 10.2, 10.7.2", "SOC 2: CC7.2"],
     },
     "WIN-KERNEL-PPL-HVCI": {
         "slug": "kernel-ppl-hvci",
@@ -37,6 +39,7 @@ TEST_SPECS = {
         "objective": "Verify Win32_DeviceGuard VBS/HVCI state, LSA RunAsPPL registry setting, and CodeIntegrity/Operational log readability",
         "control_reference": "NIST SP 800-53 Rev.5 SI-7 / AU-12 (illustrative mapping; not a full control assessment)",
         "oscal_controls": ["si-7", "au-12"],
+        "compliance_refs": ["PCI-DSS 4.0.1: 10.2, 10.7.2", "PCI-DSS 4.0.1: 10.2.1", "SOC 2: CC7.2"],
     },
     "WIN-XPROC-HANDLE": {
         "slug": "xproc-handle",
@@ -46,6 +49,7 @@ TEST_SPECS = {
         "objective": "Open a read-only PROCESS_QUERY_LIMITED_INFORMATION handle to a benign child process and check cross-process audit telemetry",
         "control_reference": "NIST SP 800-53 Rev.5 AU-12 / SI-4 (illustrative mapping; not a full control assessment)",
         "oscal_controls": ["au-12", "si-4"],
+        "compliance_refs": ["PCI-DSS 4.0.1: 10.2, 10.7.2", "PCI-DSS 4.0.1: 10.2.1", "SOC 2: CC7.2"],
     },
     "WIN-LSA-SSP-AUDIT": {
         "slug": "lsa-ssp-audit",
@@ -55,6 +59,7 @@ TEST_SPECS = {
         "objective": "Inspect HKLM\\SYSTEM\\CurrentControlSet\\Control\\Lsa (Security Packages, RunAsPPL), SACLs, and Registry Object Access audit policy",
         "control_reference": "NIST SP 800-53 Rev.5 AU-2 / AC-6 (illustrative mapping; not a full control assessment)",
         "oscal_controls": ["au-2", "ac-6"],
+        "compliance_refs": ["PCI-DSS 4.0.1: 10.2, 10.7.2", "PCI-DSS 4.0.1: 10.2.1", "SOC 2: CC7.2"],
     },
     "WIN-CMDLINE-WMI": {
         "slug": "cmdline-wmi",
@@ -64,6 +69,7 @@ TEST_SPECS = {
         "objective": "Verify Event 4688 command-line auditing for a benign ping process and WMI-Activity/Operational log readability",
         "control_reference": "NIST SP 800-53 Rev.5 AU-12 / AU-3 (illustrative mapping; not a full control assessment)",
         "oscal_controls": ["au-12", "au-3"],
+        "compliance_refs": ["PCI-DSS 4.0.1: 10.2, 10.7.2", "SOC 2: CC7.2"],
     },
     "WIN-ASSURANCE-COMPARE": {
         "slug": "comparison",
@@ -73,6 +79,7 @@ TEST_SPECS = {
         "objective": "Cryptographically verify two assessment runs and compute telemetry coverage, INCONCLUSIVE burn-down, hardening verification, and drift metrics",
         "control_reference": "NIST SP 800-53 Rev.5 CA-7 / AU-12 (continuous monitoring & telemetry assurance delta)",
         "oscal_controls": ["ca-7", "au-12"],
+        "compliance_refs": ["PCI-DSS 4.0.1: 10.2, 10.7.2", "PCI-DSS 4.0.1: 10.2.1", "SOC 2: CC7.2"],
     },
     "WIN-T1685-001-EDR-MINIFILTER": {
         "slug": "t1685-001-edr-minifilter",
@@ -82,6 +89,7 @@ TEST_SPECS = {
         "objective": "Query SCM service DACLs and FSFilter Anti-Virus (320000-329999) / Activity Monitor (360000-389999) minifilter altitudes via read-only Windows APIs",
         "control_reference": "NIST SP 800-53 Rev.5 SI-7 / AU-9 / AC-6 (endpoint service & minifilter driver tamper resistance)",
         "oscal_controls": ["si-7", "au-9", "ac-6"],
+        "compliance_refs": ["PCI-DSS 4.0.1: 10.2, 10.7.2", "PCI-DSS 4.0.1: 10.2.1", "SOC 2: CC7.2"],
         "consolidated_parent_check": "WIN-KERNEL-PPL-HVCI",
     },
     "WIN-T1685-002-CLOUD-LOG": {
@@ -92,6 +100,7 @@ TEST_SPECS = {
         "objective": "Verify synchronous local cloud-log forwarder health, sink config hashes, audit-bypass flags, and synchronous or asynchronous downstream sink ingestion",
         "control_reference": "NIST SP 800-53 Rev.5 AU-4 / AU-6 / AU-9 / SI-4 (cloud & hybrid audit log pipeline assurance)",
         "oscal_controls": ["au-4", "au-6", "au-9", "si-4"],
+        "compliance_refs": ["PCI-DSS 4.0.1: 10.2, 10.7.2", "SOC 2: CC7.2"],
         "consolidated_parent_check": "WIN-ETW-INTEGRITY",
     },
     "WIN-T1685-003-ETW-SYSCALL": {
@@ -102,6 +111,7 @@ TEST_SPECS = {
         "objective": "Classify ntdll!NtTraceEvent/EtwEventWrite stubs (clean vs. signed EDR inline hook vs. blinding 0xC3/unbacked patch), autologgers, and live auditpol delivery",
         "control_reference": "NIST SP 800-53 Rev.5 AU-9 / AU-12 / SI-7 (ntdll ETW stub & auditpol session integrity)",
         "oscal_controls": ["au-9", "au-12", "si-7"],
+        "compliance_refs": ["PCI-DSS 4.0.1: 10.2, 10.7.2", "SOC 2: CC7.2"],
         "consolidated_parent_check": "WIN-ETW-INTEGRITY",
     },
     "WIN-T1685-004-FIREWALL-WFP": {
@@ -112,6 +122,7 @@ TEST_SPECS = {
         "objective": "Verify absence of unauthorized outbound WFP drop filters targeting telemetry endpoints and collector TLS egress, cleanly decoupled from third-party firewall profiles",
         "control_reference": "NIST SP 800-53 Rev.5 SC-7 / AU-12 / SI-4 (host firewall & WFP telemetry egress assurance)",
         "oscal_controls": ["sc-7", "au-12", "si-4"],
+        "compliance_refs": ["PCI-DSS 4.0.1: 10.2, 10.7.2", "SOC 2: CC7.2"],
         "consolidated_parent_check": "WIN-CMDLINE-WMI",
     },
     "WIN-T1685-005-USN-EVTX": {
@@ -122,6 +133,7 @@ TEST_SPECS = {
         "objective": "Verify NTFS USN Change Journal liveness (FirstUsn <= NextUsn), in-range EVTX record continuity without penalizing circular rollover, and windowed Event 1102/104 clears",
         "control_reference": "NIST SP 800-53 Rev.5 AU-9 / AU-11 / SI-12 (NTFS USN journal & EVTX sequence continuity)",
         "oscal_controls": ["au-9", "au-11", "si-12"],
+        "compliance_refs": ["PCI-DSS 4.0.1: 10.2, 10.7.2", "PCI-DSS 4.0.1: 10.2.1", "SOC 2: CC7.2"],
         "consolidated_parent_check": "WIN-LSA-SSP-AUDIT",
     },
     "WIN-T1685-006-VBS-VTL1-BCD": {
@@ -132,6 +144,7 @@ TEST_SPECS = {
         "objective": "Compare live Win32_DeviceGuard VTL 1 state against staged BCD hypervisorlaunchtype (treating explicit Off as drift while tolerating OS default omission) and UEFI Secure Boot",
         "control_reference": "NIST SP 800-53 Rev.5 SI-7 / CM-6 / SC-39 (VTL 0/1 boundary & BCD boot integrity)",
         "oscal_controls": ["si-7", "cm-6", "sc-39"],
+        "compliance_refs": ["PCI-DSS 4.0.1: 10.2, 10.7.2", "PCI-DSS 4.0.1: 10.2.1", "SOC 2: CC7.2"],
         "consolidated_parent_check": "WIN-KERNEL-PPL-HVCI",
     },
     "WIN-T1685-007-SAFEBOOT-BCD": {
@@ -142,6 +155,7 @@ TEST_SPECS = {
         "objective": "Inspect active BCD {current} elements for staged BcdOSLoaderBoolean_SafeBoot (0x25000080) flags and verify active EDR SafeBoot registry registrations",
         "control_reference": "NIST SP 800-53 Rev.5 CM-7 / SI-7 / AC-3 (Safe Mode boot-evasion & BCD staging detection)",
         "oscal_controls": ["cm-7", "si-7", "ac-3"],
+        "compliance_refs": ["PCI-DSS 4.0.1: 10.2, 10.7.2", "PCI-DSS 4.0.1: 10.2.1", "SOC 2: CC7.2"],
         "consolidated_parent_check": "WIN-KERNEL-PPL-HVCI",
     },
 }
@@ -811,6 +825,19 @@ def decide(observation, test_id="WIN-4688-CANARY"):
     return verdict, rationale
 
 
+def sanitize_client_label(client: str | None) -> str | None:
+    """Normalize an optional white-label client/target string without modifying printable content."""
+    if client is None:
+        return None
+    raw = str(client)
+    cleaned = "".join(" " if (ord(ch) < 32 or ord(ch) == 127) else ch for ch in raw)
+    collapsed = " ".join(cleaned.split())
+    if not collapsed:
+        return None
+    truncated = collapsed[:120].strip()
+    return truncated or None
+
+
 def make_receipt(
     host,
     observation,
@@ -818,17 +845,20 @@ def make_receipt(
     test_id="WIN-4688-CANARY",
     host_fingerprint_sha256=None,
     challenge_nonce=None,
+    client=None,
 ):
     if test_id not in TEST_SPECS:
         raise ValueError(f"Unsupported test_id: {test_id}")
     assert_no_floats(observation, path="$.observation")
     spec = TEST_SPECS[test_id]
     verdict, reason_codes, rationale = decide_detailed(observation, test_id=test_id)
+    comp_refs = list(spec.get("compliance_refs") or [])
     test_meta = {
         "id": test_id,
         "rule_version": spec["rule_version"],
         "objective": spec["objective"],
         "control_reference": spec["control_reference"],
+        "compliance_refs": comp_refs,
     }
     if test_id != "WIN-4688-CANARY":
         test_meta["title"] = spec["title"]
@@ -839,12 +869,16 @@ def make_receipt(
         "host_fingerprint_sha256": host_fingerprint_sha256,
         "challenge_nonce": challenge_nonce,
     }
+    clean_client = sanitize_client_label(client)
+    if clean_client is not None:
+        target_meta["client"] = clean_client
     return {
         "schema": RECEIPT_SCHEMA_URN,
         "receipt_id": str(uuid4()),
         "created_at": utc_now(),
         "test": test_meta,
         "target": target_meta,
+        "compliance_refs": comp_refs,
         "observation": observation,
         "verdict": verdict,
         "reason_codes": reason_codes,
@@ -876,6 +910,15 @@ def validate_receipt(receipt):
     observation = receipt.get("observation")
     if not isinstance(observation, dict):
         return False, "INVALID_OBSERVATION: Missing or non-object observation payload"
+    top_comp = receipt.get("compliance_refs")
+    if top_comp is not None and (not isinstance(top_comp, list) or not all(isinstance(c, str) for c in top_comp)):
+        return False, "INVALID_COMPLIANCE_REFS: compliance_refs must be a list of strings"
+    test_comp = test.get("compliance_refs")
+    if test_comp is not None and (not isinstance(test_comp, list) or not all(isinstance(c, str) for c in test_comp)):
+        return False, "INVALID_COMPLIANCE_REFS: test.compliance_refs must be a list of strings"
+    client_label = target.get("client")
+    if client_label is not None and not isinstance(client_label, str):
+        return False, "INVALID_CLIENT_LABEL: target.client must be a string"
     test_id = test.get("id")
     spec = TEST_SPECS.get(test_id)
     if spec is None:

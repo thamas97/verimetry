@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from . import __version__, cli
-from .core import TEST_SPECS, WINDOWS_INTERNALS_CHECK_IDS
+from .core import TEST_SPECS, WINDOWS_INTERNALS_CHECK_IDS, sanitize_client_label
 from .receipts import (
     extract_unverified_receipt,
     init_keys,
@@ -123,7 +123,7 @@ def get_privilege_context() -> dict[str, Any]:
     }
 
 
-def relaunch_as_admin(workdir: str | Path | None = None) -> tuple[bool, str]:
+def relaunch_as_admin(workdir: str | Path | None = None, client: str | None = None) -> tuple[bool, str]:
     """Prompt Windows UAC via ShellExecuteW('runas') to relaunch `python -m verimetry gui`."""
     if platform.system() != "Windows":
         return False, "UAC elevation is only available on Windows."
@@ -131,13 +131,21 @@ def relaunch_as_admin(workdir: str | Path | None = None) -> tuple[bool, str]:
         shell32 = getattr(getattr(ctypes, "windll", None), "shell32", None)
         if shell32 is None:
             return False, "Windows shell32 API unavailable."
-        if workdir is not None:
-            resolved = str(Path(workdir).resolve())
-            params = subprocess.list2cmdline(["-m", "verimetry", "gui", "--workdir", resolved])
-            lp_dir: str | None = resolved
-        else:
+        clean_client = sanitize_client_label(client)
+        if workdir is None and clean_client is None:
             params = "-m verimetry gui"
-            lp_dir = None
+            lp_dir: str | None = None
+        else:
+            argv_parts = ["-m", "verimetry", "gui"]
+            if workdir is not None:
+                resolved = str(Path(workdir).resolve())
+                argv_parts.extend(["--workdir", resolved])
+                lp_dir = resolved
+            else:
+                lp_dir = None
+            if clean_client is not None:
+                argv_parts.extend(["--client", clean_client])
+            params = subprocess.list2cmdline(argv_parts)
         rc = shell32.ShellExecuteW(
             None,
             "runas",
@@ -171,18 +179,26 @@ def load_directory_verdicts(evidence_dir: str | Path) -> list[dict[str, Any]]:
         test_meta = rec.get("test") or {}
         tid = str(test_meta.get("id") or fpath.stem)
         spec = TEST_SPECS.get(tid, {})
+        target_meta = rec.get("target") or {}
         item = {
             "test_id": tid,
             "slug": spec.get("slug") or fpath.stem.removeprefix("receipt-"),
             "title": test_meta.get("title") or spec.get("title") or tid,
             "mitre_attack": test_meta.get("mitre_attack") or spec.get("mitre_attack") or "",
+            "compliance_refs": list(
+                rec.get("compliance_refs")
+                or test_meta.get("compliance_refs")
+                or spec.get("compliance_refs")
+                or []
+            ),
             "verdict": str(rec.get("verdict") or "INCONCLUSIVE"),
             "reason_codes": list(rec.get("reason_codes") or []),
             "rationale": str(rec.get("rationale") or ""),
             "receipt_path": str(fpath),
             "payload_sha256": payload_sha,
             "signer_keyid": keyid,
-            "target_host": str((rec.get("target") or {}).get("host") or ""),
+            "target_host": str(target_meta.get("host") or ""),
+            "client": str(target_meta.get("client") or ""),
             "simulated": bool(rec.get("simulated", False)),
         }
         if tid in WINDOWS_INTERNALS_CHECK_IDS:
@@ -244,6 +260,7 @@ def run_step1_baseline(
     workdir: str | Path,
     live: bool | None = None,
     window: int = 4,
+    client: str | None = None,
 ) -> dict[str, Any]:
     """Step 1 backend: ensure local keypair via init_keys() and run baseline assess into ./evidence."""
     base = Path(workdir).resolve()
@@ -271,6 +288,7 @@ def run_step1_baseline(
         window=window,
         suite="internals",
         persona="both",
+        client=client,
     )
     if key_path is None:
         key_path = out_dir / "signer.pem"
@@ -293,6 +311,7 @@ def run_step2_elevated_and_compare(
     workdir: str | Path,
     live: bool | None = None,
     window: int = 4,
+    client: str | None = None,
 ) -> dict[str, Any]:
     """Step 2 backend: run elevated assess into ./evidence-elevated and compare against ./evidence.
 
@@ -350,6 +369,7 @@ def run_step2_elevated_and_compare(
             window=window,
             suite="internals",
             persona="both",
+            client=client,
         )
     except PermissionError:
         # Defense-in-depth fallback if key ACL permission error happens during signing
@@ -366,6 +386,7 @@ def run_step2_elevated_and_compare(
             window=window,
             suite="internals",
             persona="both",
+            client=client,
         )
 
     after_pub = (
@@ -402,6 +423,7 @@ def run_step2_elevated_and_compare(
                 key=compare_key,
                 public=after_pub,
                 persona="both",
+                client=client,
             )
             comparison_pub_path = str(after_pub)
         else:
@@ -414,6 +436,7 @@ def run_step2_elevated_and_compare(
                 before_public=before_pub,
                 after_public=after_pub,
                 persona="both",
+                client=client,
             )
             comparison_pub_path = (
                 str(compare_key.with_suffix(".pub.pem"))
@@ -714,9 +737,10 @@ def cleanup_local_evidence(workdir: str | Path) -> dict[str, list[str]]:
 class VerimetryGUI:
     """Guided 3-step native desktop GUI for Verimetry v1.0.0."""
 
-    def __init__(self, root: "tk.Tk", workdir: str | Path | None = None):
+    def __init__(self, root: "tk.Tk", workdir: str | Path | None = None, client: str | None = None):
         self.root = root
         self.workdir = Path(workdir).resolve() if workdir is not None else Path.cwd().resolve()
+        self._initial_client = sanitize_client_label(client) or ""
         self.priv = get_privilege_context()
         self._busy = False
         self._step1_result: dict[str, Any] | None = None
@@ -921,6 +945,20 @@ class VerimetryGUI:
             command=self._choose_workdir,
         )
         change_dir_btn.pack(side="right")
+
+        # Client / Assessment Target row (optional white-label header)
+        client_row = ttk.Frame(header, style="Header.TFrame")
+        client_row.pack(fill="x", pady=(8, 0))
+
+        ttk.Label(
+            client_row,
+            text="Client / Assessment Target (optional):",
+            style="HeaderMuted.TLabel",
+        ).pack(side="left", padx=(0, 8))
+
+        self.client_var = tk.StringVar(value=self._initial_client)
+        self.client_entry = ttk.Entry(client_row, textvariable=self.client_var, width=38)
+        self.client_entry.pack(side="left")
 
         # Main Guided 3-Step Notebook
         self.notebook = ttk.Notebook(self.root)
@@ -1295,6 +1333,10 @@ class VerimetryGUI:
         # Load any existing Step 1 evidence (especially after UAC relaunch!)
         b_checks = load_directory_verdicts(self.workdir / "evidence")
         if b_checks:
+            if not self.client_var.get().strip():
+                existing_client = next((str(c.get("client") or "").strip() for c in b_checks if c.get("client")), "")
+                if existing_client:
+                    self.client_var.set(existing_client)
             self._populate_step1_ui(
                 {
                     "checks": b_checks,
@@ -1486,11 +1528,12 @@ class VerimetryGUI:
         if self._busy:
             return
         window = max(1, min(15, int(self.window_var.get() or 4)))
+        client_val = self.client_var.get().strip() or None
         self._set_busy(True, "Running Step 1 baseline assessment in background...")
 
         def _worker() -> None:
             try:
-                res = run_step1_baseline(self.workdir, window=window)
+                res = run_step1_baseline(self.workdir, window=window, client=client_val)
                 self.root.after(0, lambda: self._on_step1_done(res))
             except Exception as exc:
                 err = str(exc)
@@ -1509,7 +1552,8 @@ class VerimetryGUI:
         )
 
     def _handle_relaunch_admin(self) -> None:
-        ok, msg = relaunch_as_admin(self.workdir)
+        client_val = self.client_var.get().strip() or None
+        ok, msg = relaunch_as_admin(self.workdir, client=client_val)
         self.status_var.set(msg)
         if ok:
             self.root.after(400, self.root.destroy)
@@ -1520,11 +1564,12 @@ class VerimetryGUI:
         if self._busy:
             return
         window = max(1, min(15, int(self.window_var.get() or 4)))
+        client_val = self.client_var.get().strip() or None
         self._set_busy(True, "Running Step 2 elevated assessment & cryptographic comparison...")
 
         def _worker() -> None:
             try:
-                res = run_step2_elevated_and_compare(self.workdir, window=window)
+                res = run_step2_elevated_and_compare(self.workdir, window=window, client=client_val)
                 self.root.after(0, lambda: self._on_step2_done(res))
             except Exception as exc:
                 err = str(exc)
@@ -1646,10 +1691,12 @@ class VerimetryGUI:
             self._set_verify_display("UNEXPECTED: Forged receipt verified!", False, detail)
 
     def _copy_issue_summary(self) -> None:
+        client_val = self.client_var.get().strip()
         summary = format_issue_summary(
             workdir=self.workdir,
             baseline_checks=self._step1_result["checks"] if self._step1_result else None,
             elevated_checks=self._step2_result["after_checks"] if self._step2_result else None,
+            extra_forbidden_tokens=[client_val] if client_val else (),
         )
         self.root.clipboard_clear()
         self.root.clipboard_append(summary)
@@ -1689,7 +1736,7 @@ class VerimetryGUI:
             self.status_var.set(f"Cleaned up {len(res['deleted'])} local artifact(s).")
 
 
-def launch_gui(workdir: str | Path | None = None) -> int:
+def launch_gui(workdir: str | Path | None = None, client: str | None = None) -> int:
     """Launch the native Verimetry Tkinter GUI; returns process exit code."""
     if not _TK_AVAILABLE or tk is None:
         print(
@@ -1709,7 +1756,7 @@ def launch_gui(workdir: str | Path | None = None) -> int:
             file=sys.stderr,
         )
         return 1
-    VerimetryGUI(root, workdir=workdir)
+    VerimetryGUI(root, workdir=workdir, client=client)
     root.mainloop()
     return 0
 
@@ -1726,8 +1773,12 @@ def main(argv: list[str] | None = None) -> None:
         "--workdir",
         help="Working directory for evidence folders and signing keys (default: current directory)",
     )
+    parser.add_argument(
+        "--client",
+        help="Optional initial client or assessment target label",
+    )
     args = parser.parse_args(argv)
-    raise SystemExit(launch_gui(workdir=args.workdir))
+    raise SystemExit(launch_gui(workdir=args.workdir, client=args.client))
 
 
 if __name__ == "__main__":

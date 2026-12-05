@@ -2,7 +2,7 @@
 from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
-from .core import TEST_SPECS, ALL_VERIMETRY_CHECK_IDS, make_receipt
+from .core import TEST_SPECS, ALL_VERIMETRY_CHECK_IDS, make_receipt, sanitize_client_label
 from .receipts import extract_unverified_receipt, load_json_strict, verify
 
 
@@ -311,6 +311,14 @@ def compare_runs(
         spec = TEST_SPECS.get(tid, {})
         title = (a_rec.get("test") or {}).get("title") or spec.get("title") or tid
         mitre = (a_rec.get("test") or {}).get("mitre_attack") or spec.get("mitre_attack") or ""
+        comp_refs = (
+            a_rec.get("compliance_refs")
+            or (a_rec.get("test") or {}).get("compliance_refs")
+            or b_rec.get("compliance_refs")
+            or (b_rec.get("test") or {}).get("compliance_refs")
+            or spec.get("compliance_refs")
+            or []
+        )
         impact, action = _check_guidance(tid, b_v, a_v)
 
         transitions.append({
@@ -318,6 +326,7 @@ def compare_runs(
             "slug": spec.get("slug", tid.lower()),
             "title": title,
             "mitre_attack": mitre,
+            "compliance_refs": list(comp_refs),
             "host": host or "unknown",
             "before_verdict": b_v,
             "after_verdict": a_v,
@@ -433,6 +442,7 @@ def build_comparison_receipt(
     after_public: str | Path | None = None,
     allow_dir_public_fallback: bool = False,
     challenge_nonce: str | None = None,
+    client: str | None = None,
 ) -> dict:
     """Verify both directories and construct an unsigned WIN-ASSURANCE-COMPARE receipt."""
     b_pub_arg = before_public if before_public is not None else trusted_public
@@ -466,6 +476,15 @@ def build_comparison_receipt(
     } - {None}
     common_fp = next(iter(fps)) if len(fps) == 1 else None
 
+    resolved_client = sanitize_client_label(client)
+    if resolved_client is None:
+        clients = {
+            sanitize_client_label((entry["receipt"].get("target") or {}).get("client"))
+            for entry in list(before_map.values()) + list(after_map.values())
+        } - {None, ""}
+        if len(clients) == 1:
+            resolved_client = next(iter(clients))
+
     return make_receipt(
         host_label,
         observation,
@@ -473,4 +492,5 @@ def build_comparison_receipt(
         test_id="WIN-ASSURANCE-COMPARE",
         host_fingerprint_sha256=common_fp,
         challenge_nonce=challenge_nonce,
+        client=resolved_client,
     )
