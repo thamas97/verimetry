@@ -261,9 +261,11 @@ def main(argv=None):
     )
     k = sub.add_parser("keygen", help="Generate one Ed25519 private/public key pair")
     k.add_argument("--private", required=True)
-    g = sub.add_parser("gui", help="Launch zero-dependency native Tkinter GUI for the guided 3-step live test")
+    g = sub.add_parser("gui", help="Launch local browser-based Verimetry Control Plane UI (127.0.0.1, zero extra deps)")
     g.add_argument("--workdir", help="Working directory for evidence folders and signing keys (default: current directory)")
-    g.add_argument("--client", help="Optional initial client or assessment target label")
+    g.add_argument("--client", help="Optional initial customer / assessment target label")
+    g.add_argument("--mssp", help="Optional initial MSSP provider label (default: SecValMSSP)")
+    g.add_argument("--no-browser", action="store_true", help="Start the local server without automatically opening a browser tab")
     v = sub.add_parser("verify", help="Verify DSSE receipt against independently trusted public key")
     v.add_argument("--receipt", required=True)
     v.add_argument("--public", required=True)
@@ -311,7 +313,14 @@ def main(argv=None):
         print(f"Public key: {init_keys(Path(args.private))}")
     elif args.command == "gui":
         from .gui import launch_gui
-        raise SystemExit(launch_gui(workdir=args.workdir, client=getattr(args, "client", None)))
+        raise SystemExit(
+            launch_gui(
+                workdir=args.workdir,
+                client=getattr(args, "client", None),
+                mssp=getattr(args, "mssp", None),
+                no_browser=bool(getattr(args, "no_browser", False)),
+            )
+        )
     else:
         try:
             package = load_json_strict(args.receipt)

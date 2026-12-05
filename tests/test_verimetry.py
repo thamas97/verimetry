@@ -1024,8 +1024,8 @@ def test_piece2_review_hardening_t1685_and_win32_null_guard():
     assert v == "PASS" and "USN_AND_EVTX_CONTINUITY_VERIFIED" in codes
 
 
-def test_gui_headless_import_and_privilege_helpers(monkeypatch, capsys):
-    """GUI module must import cleanly without tkinter and detect privilege / UAC safely."""
+def test_gui_headless_import_and_privilege_helpers(monkeypatch):
+    """GUI and local web Control Plane modules must have zero tkinter dependency and detect privilege / UAC safely."""
     import subprocess
     import sys
     from verimetry import gui
@@ -1039,17 +1039,16 @@ def test_gui_headless_import_and_privilege_helpers(monkeypatch, capsys):
         "            raise ModuleNotFoundError('No module named tkinter')\n"
         "sys.meta_path.insert(0, _BlockTk())\n"
         "import verimetry.gui as g\n"
-        "assert g.is_tkinter_available() is False\n"
-        "assert g.launch_gui() == 1\n"
+        "import verimetry.gui_server as gs\n"
+        "assert 'tkinter' not in sys.modules\n"
+        "srv = gs.create_control_plane_server()\n"
+        "try:\n"
+        "    assert srv.host == '127.0.0.1' and srv.port > 0\n"
+        "finally:\n"
+        "    srv.server_close()\n"
     )
     proc = subprocess.run([sys.executable, "-c", blocker], capture_output=True, text=True, check=False)
-    assert proc.returncode == 0, f"Headless import check failed: {proc.stderr}"
-    assert "tkinter" in proc.stderr.lower()
-
-    # 2. Headless launch_gui() when _TK_AVAILABLE is False returns exit code 1 cleanly
-    monkeypatch.setattr(gui, "_TK_AVAILABLE", False)
-    assert gui.launch_gui() == 1
-    assert "tkinter" in capsys.readouterr().err.lower()
+    assert proc.returncode == 0, f"Zero-tkinter import check failed: {proc.stderr}"
 
     # 3. Privilege context detection (Demo Mode, Standard User, Administrator)
     monkeypatch.setattr(gui.platform, "system", lambda: "Linux")

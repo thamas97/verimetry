@@ -1,7 +1,7 @@
 # Verimetry — Evidence Before Assurance
 
 [![PyPI](https://img.shields.io/pypi/v/verimetry?style=flat-square&color=0ea5e9)](https://pypi.org/project/verimetry/)
-![Tests](https://img.shields.io/badge/tests-77%20passing-10b981?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-83%20passing-10b981?style=flat-square)
 ![Python](https://img.shields.io/badge/python-3.11%2B-38bdf8?style=flat-square)
 ![Runtime Dependencies](https://img.shields.io/badge/runtime%20deps-1%20(cryptography)-6366f1?style=flat-square)
 ![Drivers](https://img.shields.io/badge/kernel%20drivers-0-10b981?style=flat-square)
@@ -16,19 +16,20 @@ Verimetry checks whether a Windows host is silently dropping security telemetry 
 
 ## 60-Second Live Windows Test
 
-Run inside a disposable test VM or a Windows 10/11 / Server host you are authorized to assess (`v1.0.1+` includes the native stdlib `tkinter` GUI; `v1.0.3+` includes the full MITRE ATT&CK → PCI-DSS v4.0.1 & SOC 2 crosswalk):
+Run inside a disposable test VM or a Windows 10/11 / Server host you are authorized to assess (`python -m verimetry gui` launches a zero-extra-dependency local browser-based **Control Plane UI** on `127.0.0.1` with a per-session auth token, switching live between **MSSP Multi-Tenant Command** and **Customer Trust Portal** backed by the exact same signed DSSE receipt):
 
 1. **Install (or upgrade) from PyPI:**
    ```powershell
    py -3 -m venv .venv; .\.venv\Scripts\Activate.ps1; python -m pip install --upgrade verimetry
    ```
    Already installed `v1.0.1` or `v1.0.2`? Activate your existing `.venv` and upgrade: `.\.venv\Scripts\Activate.ps1; python -m pip install --upgrade verimetry`
-2. **Launch the guided GUI:**
+2. **Launch the local browser-based Control Plane UI:**
    ```powershell
    python -m verimetry gui
    ```
-3. **Run the 1-click Non-Elevated → Elevated delta:**
-   Click **Run Non-Elevated Assess** → **Relaunch as Administrator (UAC)** → **Run Elevated Assess & Compare** → **Copy Anonymized Summary**.
+   *(Pass `--no-browser` to print the ephemeral `http://127.0.0.1:<port>/` URL without auto-opening a tab.)*
+3. **Run the 1-click Non-Elevated → Elevated delta & Matching Receipt proof:**
+   Click **Run Live Assessment** → **Relaunch Elevated (UAC)** → **Run Live Assessment** → **Compare Before → After**, switch **MSSP Multi-Tenant Command ↔ Customer Trust Portal**, click **Inspect & Simulate 1-Byte Tamper**, or **Copy Issue #1 Summary**.
 
 > [!IMPORTANT]
 > **Help map Windows telemetry drift across real-world hosts!**
@@ -78,7 +79,7 @@ python -m verimetry verify --receipt .\evidence-comparison\comparison-receipt.js
 
 ```bash
 python3 -m pip install -e ".[dev]"
-pytest -q                                              # 77/77 tests passing (incl. test_vectors/)
+pytest -q                                              # 83/83 tests passing (incl. test_vectors/)
 python3 -m verimetry verify \
   --receipt ./docs/sample-pack/sample-comparison-receipt.json \
   --public ./docs/sample-pack/sample-signer.pub.pem \
