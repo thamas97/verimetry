@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from . import __version__, cli
-from .core import TEST_SPECS, WINDOWS_INTERNALS_CHECK_IDS, sanitize_client_label
+from .core import ALL_VERIMETRY_CHECK_IDS, TEST_SPECS, sanitize_client_label
 from .receipts import (
     extract_unverified_receipt,
     init_keys,
@@ -101,14 +101,14 @@ def relaunch_as_admin(
             argv_parts = ["-m", "verimetry", "gui"]
             if workdir is not None:
                 resolved = str(Path(workdir).resolve())
-                argv_parts.extend(["--workdir", resolved])
+                argv_parts.append(f"--workdir={resolved}")
                 lp_dir = resolved
             else:
                 lp_dir = None
             if clean_client is not None:
-                argv_parts.extend(["--client", clean_client])
+                argv_parts.append(f"--client={clean_client}")
             if clean_mssp is not None:
-                argv_parts.extend(["--mssp", clean_mssp])
+                argv_parts.append(f"--mssp={clean_mssp}")
             params = subprocess.list2cmdline(argv_parts)
         rc = shell32.ShellExecuteW(
             None,
@@ -166,11 +166,11 @@ def load_directory_verdicts(evidence_dir: str | Path) -> list[dict[str, Any]]:
             "client": str(target_meta.get("client") or ""),
             "simulated": bool(rec.get("simulated", False) or (rec.get("observation") or {}).get("mode") == "simulation"),
         }
-        if tid in WINDOWS_INTERNALS_CHECK_IDS:
+        if tid in ALL_VERIMETRY_CHECK_IDS:
             by_id[tid] = item
         else:
             extra.append(item)
-    ordered = [by_id[tid] for tid in WINDOWS_INTERNALS_CHECK_IDS if tid in by_id]
+    ordered = [by_id[tid] for tid in ALL_VERIMETRY_CHECK_IDS if tid in by_id]
     ordered.extend(extra)
     return ordered
 

@@ -53,7 +53,10 @@ _LOSS_LINE = re.compile(
     r"^\s*(Events Lost|Log Buffers Lost|Real Time Buffers Lost)\s*:\s*(\d+)\s*$",
     re.IGNORECASE | re.MULTILINE,
 )
-_ACCESS_DENIED = re.compile(r"access is denied|0x80070005", re.IGNORECASE)
+_ACCESS_DENIED = re.compile(
+    r"access is denied|0x80070005|0x801f0005|0x80070522|zugriff verweigert|acc[eè]s refus[eé]|acceso denegado",
+    re.IGNORECASE,
+)
 _ACE_RE = re.compile(r"\(([A-Za-z]+);([^;]*);([^;]*);([^;]*);([^;]*);([^)]*)\)")
 _BCD_FIELD = re.compile(r"^(\S+)\s{2,}(\S.*)$")
 
@@ -177,13 +180,19 @@ def parse_fltmc_filters(text: str | None) -> dict:
         if len(parts) < 4:
             continue
         name, inst_s, alt_s, frame_s = parts[0], parts[-3], parts[-2], parts[-1]
-        if not (inst_s.isdigit() and alt_s.isdigit() and frame_s.isdigit()):
+        if not (
+            inst_s.isascii()
+            and inst_s.isdigit()
+            and re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", alt_s)
+            and frame_s.isascii()
+            and frame_s.isdigit()
+        ):
             continue
         filters.append(
             {
                 "name": name,
                 "instances": int(inst_s),
-                "altitude": int(alt_s),
+                "altitude": int(alt_s.split(".", 1)[0]),
                 "frame": int(frame_s),
             }
         )
@@ -241,7 +250,8 @@ def sddl_blocks_unauthorized_service_stop(sddl: str | None) -> bool | None:
     sacl_at = rest.find("S:")
     dacl_body = rest if sacl_at < 0 else rest[:sacl_at]
     dacl_body = re.sub(r"\s+", "", dacl_body)
-    # Protected / auto-inherit flags sit in front of the first ACE: D:P(...), D:AI(...).
+    # Protected / auto-inherit flags sit in front of the first ACE: D:P(...), D:AI(...), or empty D:P / D:PAI.
+    dacl_body = re.sub(r"^(?:P|AR|AI)+(?=\(|$)", "", dacl_body, flags=re.IGNORECASE)
     dacl_body = re.sub(r"^[A-Za-z]+(?=\()", "", dacl_body)
     if "(" not in dacl_body:
         return True if dacl_body == "" else None
@@ -279,8 +289,9 @@ def parse_bcdedit_enum(text: str | None) -> dict:
 
     ``hypervisorlaunchtype`` maps to ``auto``, ``off``, ``omitted_default``,
     or ``unknown``. A missing key is ``omitted_default`` only when the
-    text looks like a boot-loader enum (contains ``Windows Boot Loader``
-    or ``{current}``). Other values are ``unknown`` and must not be coerced.
+    text looks like a boot-loader enum (contains ``Windows Boot Loader``,
+    ``{current}``, localized equivalents, or ``winload``). Other values
+    are ``unknown`` and must not be coerced.
 
     ``bcdedit /enum`` is read-only.
     https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/bcdedit--enum
@@ -295,7 +306,16 @@ def parse_bcdedit_enum(text: str | None) -> dict:
     lowered = text.casefold()
     if "bitlocker" in lowered and any(token in lowered for token in ("lock", "recovery", "protected")):
         return {"status": "bitlocker_locked"}
-    if "windows boot loader" not in lowered and "{current}" not in lowered:
+    boot_markers = (
+        "windows boot loader",
+        "{current}",
+        "{aktuell}",
+        "{actuel}",
+        "{actual}",
+        "{fa926493-6f1c-4193-a414-58f0b2456d1e}",
+        "winload",
+    )
+    if not any(marker in lowered for marker in boot_markers):
         return {"status": "query_error"}
     fields: dict[str, str] = {}
     for line in text.splitlines():

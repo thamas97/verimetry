@@ -1,6 +1,7 @@
 """Explicit, opt-in CLI. No agent daemon, scheduling, persistence or network traffic."""
 from __future__ import annotations
 import argparse
+from datetime import datetime, timezone
 import json
 import platform
 from pathlib import Path
@@ -39,7 +40,24 @@ def generate(out, key, live=False, window=4, checks=None, suite="classic", perso
     packs = []
     if live:
         from .windows import run_all_internals_checks, collect_host_fingerprint
-        inventory = collect()
+        try:
+            inventory = collect()
+        except OSError:
+            if platform.system() != "Windows":
+                raise
+            inventory = {
+                "kind": "real-windows-inventory",
+                "collected_at": datetime.now(timezone.utc).isoformat(),
+                "status": "unavailable",
+                "error": "OSError",
+            }
+        except Exception as exc:
+            inventory = {
+                "kind": "real-windows-inventory",
+                "collected_at": datetime.now(timezone.utc).isoformat(),
+                "status": "unavailable",
+                "error": type(exc).__name__,
+            }
         save_json(out / "windows-inventory.json", inventory)
         build_inventory_report(inventory, out / "inventory-report.html", persona=persona, client=client)
         selected = [c.strip() for c in checks.split(",") if c.strip()] if isinstance(checks, str) and checks else checks
@@ -109,6 +127,12 @@ def generate(out, key, live=False, window=4, checks=None, suite="classic", perso
             )
             for name in "ABC"
         ]
+    for old_receipt in out.glob("receipt-*.json"):
+        if old_receipt.name != "comparison-receipt.json":
+            try:
+                old_receipt.unlink()
+            except OSError:
+                pass
     for name, receipt in packages:
         pack = sign(receipt, key)
         verified, note = verify(pack, pub, expected_nonce=nonce)

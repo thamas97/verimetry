@@ -15,6 +15,7 @@ on a real host may differ.
 from __future__ import annotations
 
 import platform
+import subprocess
 
 from .collect_parse import (
     altitude_in_security_band,
@@ -32,14 +33,83 @@ from .collect_parse import (
 SCM_READ_ACCESS = 0x0001 | 0x0004  # SC_MANAGER_CONNECT | SC_MANAGER_ENUMERATE_SERVICE
 SERVICE_READ_ACCESS = 0x0004 | 0x00020000  # SERVICE_QUERY_STATUS | READ_CONTROL
 
-# Read-only. bcdedit /enum does not modify the store.
+_PS_ERR_AND_BCD_HELPERS = r"""
+function Test-VerimetryAccessDenied($err) {
+  if ($null -eq $err) { return $false }
+  $ex = $err.Exception
+  if ($ex -is [System.UnauthorizedAccessException] -or $ex -is [System.Security.SecurityException]) { return $true }
+  if ($err.CategoryInfo -and $err.CategoryInfo.Category -in @('PermissionDenied', 'SecurityError')) { return $true }
+  if ([string]$err.FullyQualifiedErrorId -match 'UnauthorizedAccess|PermissionDenied|SecurityException|AccessDenied|PrivilegeNotHeld|0x80070005|0x80041003|0x80070522') { return $true }
+  try {
+    $hr = ([int64]$ex.HResult -band 0xFFFFFFFFL)
+    if ($hr -in @(0x80070005L, 0x80041003L, 0x80070522L)) { return $true }
+  } catch {}
+  $msg = [string]$ex.Message
+  return ($msg -match 'Access is denied|UnauthorizedAccess|Requested registry access is not allowed|PrivilegeNotHeld|SeSecurityPrivilege|0x80070005')
+}
+function Test-VerimetryNotFound($err) {
+  if ($null -eq $err) { return $false }
+  $ex = $err.Exception
+  if ($ex -is [System.Management.Automation.ItemNotFoundException]) { return $true }
+  if ($err.CategoryInfo -and $err.CategoryInfo.Category -eq 'ObjectNotFound') { return $true }
+  if ([string]$err.FullyQualifiedErrorId -match 'PathNotFound|ItemNotFound|ObjectNotFound') { return $true }
+  try {
+    $hr = ([int64]$ex.HResult -band 0xFFFFFFFFL)
+    if ($hr -eq 0x80070002L) { return $true }
+  } catch {}
+  $msg = [string]$ex.Message
+  return ($msg -match 'Cannot find path|does not exist|ItemNotFound')
+}
+function Get-VerimetryBcdWmi {
+  $res = @{status='query_error';hypervisor_present=$false;hypervisor_int=$null;safeboot_present=$false;safeboot_int=$null}
+  try {
+    $bcdClass = [wmiclass]'\\.\root\wmi:BcdStore'
+    $openStore = $bcdClass.OpenStore('')
+    if (-not $openStore.ReturnValue -or $null -eq $openStore.Store) {
+      return $res
+    }
+    $openObj = $openStore.Store.OpenObject('{fa926493-6f1c-4193-a414-58f0b2456d1e}')
+    if (-not $openObj.ReturnValue -or $null -eq $openObj.Object) {
+      return $res
+    }
+    $obj = $openObj.Object
+    $enum = $obj.EnumerateElements()
+    if ($enum.ReturnValue -and $null -ne $enum.Elements) {
+      $res.status = 'ok'
+      foreach ($el in @($enum.Elements)) {
+        try {
+          $t = ([int64]$el.Type -band 0xFFFFFFFFL)
+          if ($t -eq 0x250000f0L) {
+            $res.hypervisor_present = $true
+            try { $res.hypervisor_int = [int]$el.Integer } catch {}
+          } elseif ($t -eq 0x25000080L) {
+            $res.safeboot_present = $true
+            try { $res.safeboot_int = [int]$el.Integer } catch {}
+          }
+        } catch {}
+      }
+      return $res
+    }
+    return $res
+  } catch {
+    if (Test-VerimetryAccessDenied $_) {
+      $res.status = 'access_denied'
+    }
+    return $res
+  }
+}
+"""
+
+# Read-only. bcdedit /enum and BcdStore WMI OpenStore/EnumerateElements do not modify the store.
 # https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/bcdedit--enum
 # Secure Boot state: https://learn.microsoft.com/en-us/powershell/module/secureboot/confirm-securebootuefi
 # Device Guard WMI: https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-deviceguard
 # EnableVirtualizationBasedSecurity:
 # https://learn.microsoft.com/en-us/windows/security/hardware-security/enable-virtualization-based-protection-of-code-integrity
-T1685_006_PS = r"""
-$ErrorActionPreference='Stop'
+T1685_006_PS = (
+    "$ErrorActionPreference='Stop'\n"
+    + _PS_ERR_AND_BCD_HELPERS
+    + r"""
 $sb = @{status='query_error';enabled=$null}
 try {
   $p = Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot\State' -ErrorAction Stop
@@ -49,9 +119,8 @@ try {
     $sb = @{status='ok';enabled=$null}
   }
 } catch {
-  $msg = [string]$_.Exception.Message
-  if ($msg -match 'Access is denied|UnauthorizedAccess|Requested registry access is not allowed') { $sb.status='access_denied' }
-  elseif ($msg -match 'Cannot find path|does not exist|ItemNotFound') { $sb = @{status='not_found';enabled=$null} }
+  if (Test-VerimetryAccessDenied $_) { $sb.status='access_denied' }
+  elseif (Test-VerimetryNotFound $_) { $sb = @{status='not_found';enabled=$null} }
   else { $sb.status='query_error' }
 }
 $dg = @{status='query_error';vbs_status=$null;running=@()}
@@ -61,8 +130,7 @@ try {
     $dg = @{status='ok';vbs_status=$inst.VirtualizationBasedSecurityStatus;running=@($inst.SecurityServicesRunning)}
   }
 } catch {
-  $msg = [string]$_.Exception.Message
-  if ($msg -match 'Access is denied|UnauthorizedAccess') { $dg.status='access_denied' }
+  if (Test-VerimetryAccessDenied $_) { $dg.status='access_denied' }
   else { $dg.status='query_error' }
 }
 $reg = @{status='query_error';enable_vbs=$null;value_present=$false}
@@ -74,11 +142,11 @@ try {
     $reg = @{status='ok';enable_vbs=$null;value_present=$false}
   }
 } catch {
-  $msg = [string]$_.Exception.Message
-  if ($msg -match 'Access is denied|UnauthorizedAccess|Requested registry access is not allowed') { $reg.status='access_denied' }
-  elseif ($msg -match 'Cannot find path|does not exist|ItemNotFound') { $reg = @{status='ok';enable_vbs=$null;value_present=$false} }
+  if (Test-VerimetryAccessDenied $_) { $reg.status='access_denied' }
+  elseif (Test-VerimetryNotFound $_) { $reg = @{status='ok';enable_vbs=$null;value_present=$false} }
   else { $reg.status='query_error' }
 }
+$bcdWmi = Get-VerimetryBcdWmi
 $bcdText = ''
 $bcdExit = -1
 try {
@@ -89,28 +157,31 @@ try {
   $bcdText = [string]$_.Exception.Message
   $bcdExit = -1
 }
-@{secure_boot=$sb;device_guard=$dg;device_guard_reg=$reg;bcd_text=$bcdText;bcd_exit=$bcdExit} | ConvertTo-Json -Compress -Depth 6
+@{secure_boot=$sb;device_guard=$dg;device_guard_reg=$reg;bcd_text=$bcdText;bcd_exit=$bcdExit;bcd_wmi=$bcdWmi} | ConvertTo-Json -Compress -Depth 6
 """
+)
 
 # SafeBoot key enumeration is read-only (Get-ChildItem). No bcdedit /set.
 # https://learn.microsoft.com/en-us/windows-hardware/drivers/install/testing-a-driver-in-safe-mode
-T1685_007_PS = r"""
-$ErrorActionPreference='Stop'
+T1685_007_PS = (
+    "$ErrorActionPreference='Stop'\n"
+    + _PS_ERR_AND_BCD_HELPERS
+    + r"""
 function Get-KeyNames([string]$Path) {
   try {
     $kids = @(Get-ChildItem -Path $Path -ErrorAction Stop | ForEach-Object { [string]$_.PSChildName })
     return @{status='ok';names=$kids}
   } catch {
-    $msg = [string]$_.Exception.Message
-    if ($msg -match 'Access is denied|UnauthorizedAccess|Requested registry access is not allowed') {
+    if (Test-VerimetryAccessDenied $_) {
       return @{status='access_denied';names=@()}
     }
-    if ($msg -match 'Cannot find path|does not exist|ItemNotFound') {
+    if (Test-VerimetryNotFound $_) {
       return @{status='not_found';names=@()}
     }
     return @{status='query_error';names=@()}
   }
 }
+$bcdWmi = Get-VerimetryBcdWmi
 $bcdText = ''
 $bcdExit = -1
 try {
@@ -123,8 +194,9 @@ try {
 }
 $min = Get-KeyNames 'HKLM:\SYSTEM\CurrentControlSet\Control\SafeBoot\Minimal'
 $net = Get-KeyNames 'HKLM:\SYSTEM\CurrentControlSet\Control\SafeBoot\Network'
-@{bcd_text=$bcdText;bcd_exit=$bcdExit;minimal=$min;network=$net} | ConvertTo-Json -Compress -Depth 5
+@{bcd_text=$bcdText;bcd_exit=$bcdExit;bcd_wmi=$bcdWmi;minimal=$min;network=$net} | ConvertTo-Json -Compress -Depth 5
 """
+)
 
 _WRITE_MARKERS = (
     "bcdedit /set",
@@ -166,8 +238,12 @@ def _run_fltmc_filters() -> tuple[dict, str | None]:
     windows_mod = _windows_modules()
     try:
         result = windows_mod._run(["fltmc", "filters"], timeout=25)
+    except PermissionError as exc:
+        return {"status": "access_denied", "filters": [], "error": type(exc).__name__}, "access_denied"
     except OSError as exc:
         return {"status": "missing_provider", "filters": [], "error": type(exc).__name__}, "missing_provider"
+    except subprocess.SubprocessError as exc:
+        return {"status": "query_error", "filters": [], "error": type(exc).__name__}, "query_error"
     text = (result.stdout or "") + ("\n" + result.stderr if result.stderr else "")
     if result.returncode not in (0, None):
         parsed = parse_fltmc_filters(text)
@@ -219,7 +295,7 @@ def _query_scm_readonly_win32(service_names: list[str]) -> dict:
         ctypes.c_void_p,
         wintypes.DWORD,
         wintypes.DWORD,
-        ctypes.POINTER(wintypes.LPWSTR),
+        ctypes.POINTER(ctypes.c_void_p),
         ctypes.POINTER(wintypes.ULONG),
     ]
     advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW.restype = wintypes.BOOL
@@ -242,7 +318,7 @@ def _query_scm_readonly_win32(service_names: list[str]) -> dict:
     scm = advapi32.OpenSCManagerW(None, None, SCM_READ_ACCESS)
     if not scm:
         err = ctypes.get_last_error()
-        status = "access_denied" if err == 5 else "query_error"
+        status = "access_denied" if err in (5, 1314) else "query_error"
         return {"status": status, "services": {}, "win32_error": err}
     try:
         services = {name: _query_one_service(advapi32, kernel32, scm, name, _SERVICE_STATUS_PROCESS) for name in service_names}
@@ -260,7 +336,7 @@ def _query_one_service(advapi32, kernel32, scm, name: str, status_type) -> dict:
         err = ctypes.get_last_error()
         if err == 1060:
             return {"query_status": "not_found", "running": False, "dacl_status": "not_read", "sddl": None, "win32_error": err}
-        if err == 5:
+        if err in (5, 1314):
             return {"query_status": "access_denied", "running": None, "dacl_status": "access_denied", "sddl": None, "win32_error": err}
         return {"query_status": "query_error", "running": None, "dacl_status": "not_read", "sddl": None, "win32_error": err}
     try:
@@ -275,7 +351,7 @@ def _query_one_service(advapi32, kernel32, scm, name: str, status_type) -> dict:
         )
         if not ok:
             err = ctypes.get_last_error()
-            qstatus = "access_denied" if err == 5 else "query_error"
+            qstatus = "access_denied" if err in (5, 1314) else "query_error"
             return {"query_status": qstatus, "running": None, "dacl_status": "not_read", "sddl": None, "win32_error": err}
         running = status.dwCurrentState == 4
         sddl, dacl_status, dacl_err = _read_service_sddl(advapi32, kernel32, handle)
@@ -299,7 +375,7 @@ def _read_service_sddl(advapi32, kernel32, handle) -> tuple[str | None, str, int
     advapi32.QueryServiceObjectSecurity(handle, DACL_SECURITY_INFORMATION, None, 0, ctypes.byref(needed))
     err = ctypes.get_last_error()
     if needed.value <= 0:
-        return None, ("access_denied" if err == 5 else "query_error"), err
+        return None, ("access_denied" if err in (5, 1314) else "query_error"), err
     buf = ctypes.create_string_buffer(needed.value)
     if not advapi32.QueryServiceObjectSecurity(
         handle,
@@ -309,8 +385,8 @@ def _read_service_sddl(advapi32, kernel32, handle) -> tuple[str | None, str, int
         ctypes.byref(needed),
     ):
         err = ctypes.get_last_error()
-        return None, ("access_denied" if err == 5 else "query_error"), err
-    out = wintypes.LPWSTR()
+        return None, ("access_denied" if err in (5, 1314) else "query_error"), err
+    out = ctypes.c_void_p()
     out_len = wintypes.ULONG(0)
     if not advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW(
         buf,
@@ -322,9 +398,9 @@ def _read_service_sddl(advapi32, kernel32, handle) -> tuple[str | None, str, int
         err = ctypes.get_last_error()
         return None, "query_error", err
     try:
-        text = ctypes.wstring_at(out) if out else None
+        text = ctypes.wstring_at(out.value) if out.value else None
     finally:
-        if out:
+        if out.value:
             kernel32.LocalFree(out)
     if not text:
         return None, "query_error", 0
@@ -499,19 +575,50 @@ def collect_t1685_001_edr_minifilter() -> dict:
             and not isinstance(f.get("altitude"), bool)
             and altitude_in_security_band(f["altitude"])
         ]
-    scm = _query_scm_readonly(names)
+        scm = _query_scm_readonly(names)
+    else:
+        scm = {"status": "ok", "services": {}}
     obs = build_t1685_001_observation(fltmc, scm)
     obs["scope_note"] = (
         "Read-only fltmc filters plus OpenSCManagerW/OpenServiceW query and DACL read. "
-        "No service control, filter load, or registry write. UNVERIFIED-ON-LIVE-HOST."
+        "No service control, filter load, or registry write."
     )
     return obs
 
 
-def classify_bcdedit(text: str, exit_code) -> dict:
+def classify_bcdedit(text: str, exit_code, bcd_wmi: dict | None = None) -> dict:
     parsed = parse_bcdedit_enum(text or "")
+    if parsed.get("status") == "bitlocker_locked":
+        return parsed
+    if isinstance(bcd_wmi, dict) and bcd_wmi.get("status") == "ok":
+        hyp_present = bool(bcd_wmi.get("hypervisor_present"))
+        hyp_int = bcd_wmi.get("hypervisor_int")
+        if not hyp_present:
+            launch = "omitted_default"
+            hyp_raw = None
+        elif hyp_int == 0 and not isinstance(hyp_int, bool):
+            launch = "off"
+            hyp_raw = "Off"
+        elif hyp_int == 1 and not isinstance(hyp_int, bool):
+            launch = "auto"
+            hyp_raw = "Auto"
+        else:
+            launch = "unknown"
+            hyp_raw = str(hyp_int) if hyp_int is not None else "unknown"
+        sb_present = bool(bcd_wmi.get("safeboot_present"))
+        sb_int = bcd_wmi.get("safeboot_int")
+        return {
+            "status": "ok",
+            "hypervisorlaunchtype": launch,
+            "hypervisorlaunchtype_raw": hyp_raw,
+            "safeboot": (str(sb_int) if sb_int is not None else "present") if sb_present else None,
+            "safeboot_absent": not sb_present,
+        }
     if parsed.get("status") in ("access_denied", "bitlocker_locked"):
         return parsed
+    if isinstance(bcd_wmi, dict) and bcd_wmi.get("status") == "access_denied":
+        if isinstance(exit_code, bool) or not isinstance(exit_code, int) or exit_code != 0:
+            return {"status": "access_denied"}
     if isinstance(exit_code, bool) or not isinstance(exit_code, int) or exit_code != 0:
         return {"status": "query_error", "exit_code": exit_code}
     return parsed
@@ -619,7 +726,7 @@ def collect_t1685_006_vbs_vtl1_bcd() -> dict:
             "secure_boot_status": "query_error",
             "evidence": {"reason": "PowerShell query returned no object."},
         }
-    bcd = classify_bcdedit(str(parsed.get("bcd_text") or ""), parsed.get("bcd_exit"))
+    bcd = classify_bcdedit(str(parsed.get("bcd_text") or ""), parsed.get("bcd_exit"), bcd_wmi=parsed.get("bcd_wmi"))
     return build_t1685_006_observation(parsed, bcd)
 
 
@@ -699,7 +806,7 @@ def collect_t1685_007_safeboot_bcd() -> dict:
             "safeboot_reg_status": "query_error",
             "evidence": {"reason": "PowerShell query returned no object."},
         }
-    bcd = classify_bcdedit(str(parsed.get("bcd_text") or ""), parsed.get("bcd_exit"))
+    bcd = classify_bcdedit(str(parsed.get("bcd_text") or ""), parsed.get("bcd_exit"), bcd_wmi=parsed.get("bcd_wmi"))
     min_status, min_names = _names(parsed.get("minimal"))
     net_status, net_names = _names(parsed.get("network"))
     fltmc, _err = _run_fltmc_filters()

@@ -6,6 +6,7 @@ import io
 import json
 import os
 import platform
+import re
 import secrets
 import subprocess
 import time
@@ -20,6 +21,41 @@ AUDIT_HANDLE_MANIPULATION_GUID = "{0cce9223-69ae-11d9-bed3-505054503030}"
 
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 CMDLINE_CANARY_MARKER = "VERIMETRY_CANARY_PING"
+
+_PS_ERR_CLASSIFIERS = r'''
+function Test-VerimetryAccessDenied($err) {
+  if ($null -eq $err) { return $false }
+  $ex = $err.Exception
+  if ($ex -is [System.UnauthorizedAccessException] -or $ex -is [System.Security.SecurityException]) { return $true }
+  if ($err.CategoryInfo -and $err.CategoryInfo.Category -in @('PermissionDenied', 'SecurityError')) { return $true }
+  if ([string]$err.FullyQualifiedErrorId -match 'UnauthorizedAccess|PermissionDenied|SecurityException|AccessDenied|PrivilegeNotHeld|0x80070005|0x80041003|0x80070522') { return $true }
+  try {
+    $hr = ([int64]$ex.HResult -band 0xFFFFFFFFL)
+    if ($hr -in @(0x80070005L, 0x80041003L, 0x80070522L)) { return $true }
+  } catch {}
+  $msg = [string]$ex.Message
+  return ($msg -match 'Access is denied|UnauthorizedAccess|PermissionDenied|Requested registry access is not allowed|PrivilegeNotHeld|SeSecurityPrivilege|0x80070005')
+}
+function Test-VerimetryNotFound($err) {
+  if ($null -eq $err) { return $false }
+  $ex = $err.Exception
+  if ($ex -is [System.Management.Automation.ItemNotFoundException]) { return $true }
+  if ($err.CategoryInfo -and $err.CategoryInfo.Category -eq 'ObjectNotFound') { return $true }
+  if ([string]$err.FullyQualifiedErrorId -match 'PathNotFound|ItemNotFound|ObjectNotFound') { return $true }
+  try {
+    $hr = ([int64]$ex.HResult -band 0xFFFFFFFFL)
+    if ($hr -eq 0x80070002L) { return $true }
+  } catch {}
+  $msg = [string]$ex.Message
+  return ($msg -match 'Cannot find path|does not exist|ItemNotFound')
+}
+function Test-VerimetryNoEvents($err) {
+  if ($null -eq $err) { return $false }
+  if ([string]$err.FullyQualifiedErrorId -like '*NoMatchingEventsFound*') { return $true }
+  if ([string]$err.Exception.Message -match 'No events were found') { return $true }
+  return $false
+}
+'''
 
 
 def _require_windows():
@@ -41,22 +77,54 @@ def _run(args, timeout=25):
         args,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         errors="replace",
         timeout=timeout,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
 
 
-def _run_ps_json(script: str, timeout: int = 35):
+def _extract_json_dict(text: str) -> dict | None:
+    stripped = text.strip()
+    if not stripped:
+        return None
     try:
-        result = _run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script], timeout=timeout)
+        parsed = json.loads(stripped)
+        if isinstance(parsed, dict):
+            return parsed
+    except ValueError:
+        pass
+    for line in reversed(stripped.splitlines()):
+        cand = line.strip()
+        if cand.startswith("{") and cand.endswith("}"):
+            try:
+                parsed = json.loads(cand)
+                if isinstance(parsed, dict):
+                    return parsed
+            except ValueError:
+                continue
+    return None
+
+
+def _run_ps_json(script: str, timeout: int = 35):
+    full_script = (
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+        "$ProgressPreference = 'SilentlyContinue'; "
+        "$WarningPreference = 'SilentlyContinue';\n"
+        + script
+    )
+    try:
+        try:
+            result = _run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", full_script], timeout=timeout)
+        except FileNotFoundError:
+            result = _run(["pwsh.exe", "-NoProfile", "-NonInteractive", "-Command", full_script], timeout=timeout)
         if result.returncode != 0:
             return None, "ps_error"
-        text = result.stdout.strip()
+        text = (result.stdout or "").strip()
         if not text:
             return None, "empty_output"
-        parsed = json.loads(text)
-        if not isinstance(parsed, dict):
+        parsed = _extract_json_dict(text)
+        if parsed is None:
             return None, "unexpected_json"
         return parsed, "ok"
     except (subprocess.TimeoutExpired, ValueError, OSError) as exc:
@@ -128,9 +196,11 @@ def _guid_from_str(guid_str: str) -> _GUID:
 
 def decode_audit_bitmask(mask: int, label: str = "Audit subcategory") -> tuple[str, str]:
     """Decode numeric Windows AUDIT_POLICY_INFORMATION.AuditingInformation bitmask without any locale string parsing."""
-    if mask & POLICY_AUDIT_EVENT_SUCCESS:
+    if not isinstance(mask, int) or isinstance(mask, bool):
+        return "unknown", f"{label}: invalid audit bitmask type ({type(mask).__name__})"
+    if mask in (POLICY_AUDIT_EVENT_SUCCESS, POLICY_AUDIT_EVENT_SUCCESS | POLICY_AUDIT_EVENT_FAILURE):
         return "enabled", f"{label} includes success auditing (Advapi32 bitmask 0x{mask:x})"
-    if mask == 0 or (mask & POLICY_AUDIT_EVENT_NONE) or (mask & POLICY_AUDIT_EVENT_FAILURE):
+    if mask in (POLICY_AUDIT_EVENT_UNCHANGED, POLICY_AUDIT_EVENT_FAILURE, POLICY_AUDIT_EVENT_NONE):
         return "disabled", f"{label} does not include success auditing (Advapi32 bitmask 0x{mask:x})"
     return "unknown", f"{label}: unrecognized audit bitmask 0x{mask:x}"
 
@@ -187,16 +257,22 @@ def read_audit_subcategory(guid: str, label: str = "Audit subcategory"):
             return "unknown", f"{label}: auditpol CSV missing"
         header = [h.strip().lower() for h in rows[0]]
         data_row = rows[1]
-        # Prefer numeric Setting Value column (works across locales by checking last numeric cell too)
+        norm_guid = guid.strip().lower()
+        if norm_guid.startswith("{") and norm_guid.endswith("}"):
+            if not any(cell.strip().lower() == norm_guid for cell in data_row):
+                return "unknown", f"{label}: auditpol CSV row did not match requested subcategory GUID"
+        # Prefer numeric Setting Value column (works across locales by checking 7th numeric cell too)
         idx = next((i for i, h in enumerate(header) if h in ("setting value", "setting value (numeric)")), None)
-        if idx is not None and len(data_row) > idx and data_row[idx].strip().isdigit():
-            return decode_audit_bitmask(int(data_row[idx].strip()), label=label)
-        if data_row and data_row[-1].strip() in ("0", "1", "2", "3"):
+        if idx is not None and len(data_row) > idx:
+            raw_val = data_row[idx].strip()
+            if raw_val.isascii() and raw_val.isdigit():
+                return decode_audit_bitmask(int(raw_val), label=label)
+        if len(data_row) >= 7 and data_row[-1].strip() in ("0", "1", "2", "3", "4"):
             return decode_audit_bitmask(int(data_row[-1].strip()), label=label)
         inc_idx = next((i for i, h in enumerate(header) if "inclusion setting" in h), None)
         if inc_idx is not None and len(data_row) > inc_idx:
             inc = data_row[inc_idx].strip().lower()
-            if "success" in inc:
+            if inc in ("success", "success and failure"):
                 return "enabled", f"{label} includes success auditing ({data_row[inc_idx].strip()})"
             if inc in ("no auditing", "failure"):
                 return "disabled", f"{label} does not include success auditing ({data_row[inc_idx].strip()})"
@@ -232,20 +308,49 @@ def run_canary(window_seconds=4):
     _validate_window(window_seconds)
     policy, policy_note = read_policy()
     start = datetime.now(timezone.utc)
-    child = subprocess.Popen(
-        [_cmd_exe_path(), "/d", "/c", "exit", "0"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
+    try:
+        child = subprocess.Popen(
+            [_cmd_exe_path(), "/d", "/c", "exit", "0"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except OSError as exc:
+        end = datetime.now(timezone.utc)
+        return {
+            "mode": "live-windows",
+            "canary_completed": False,
+            "process": {"image": "cmd.exe", "pid": None, "command": "cmd.exe /d /c exit 0", "error": type(exc).__name__},
+            "start_time": start.isoformat(),
+            "end_time": end.isoformat(),
+            "audit_policy": policy,
+            "audit_policy_note": policy_note,
+            "query_status": "not_run",
+            "query_truncated": False,
+            "matching_event": None,
+            "evidence": {
+                "source": "Windows Security log",
+                "event_id": 4688,
+                "events_scanned": 0,
+                "matched_record": None,
+                "spawn_error": type(exc).__name__,
+            },
+            "scope_note": "One process creation event, no global monitoring claim",
+        }
     pid = child.pid
-    completed = child.wait(timeout=10) == 0
+    try:
+        completed = child.wait(timeout=10) == 0
+    except subprocess.TimeoutExpired:
+        child.kill()
+        completed = False
     time.sleep(window_seconds)
     end = datetime.now(timezone.utc)
     start_ps = start.strftime("%Y-%m-%dT%H:%M:%SZ")
     end_ps = end.strftime("%Y-%m-%dT%H:%M:%SZ")
-    script = r'''
-$ErrorActionPreference='Stop'
+    script = (
+        "$ErrorActionPreference='Stop'\n"
+        + _PS_ERR_CLASSIFIERS
+        + r'''
 try {
   $start=[datetime]::Parse('START_HERE',[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::RoundtripKind).ToLocalTime().AddSeconds(-5)
   $end=[datetime]::Parse('END_HERE',[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::RoundtripKind).ToLocalTime().AddSeconds(5)
@@ -255,21 +360,28 @@ try {
     [xml]$x=$entry.ToXml()
     $fields=@{}
     foreach($d in $x.Event.EventData.Data) {$fields[[string]$d.Name]=[string]$d.'#text'}
-    if ($fields['NewProcessId'] -eq 'PID_HEX' -and $fields['NewProcessName'] -match '(?i)\\cmd\.exe$') {
-      $matched=@{record_id=$entry.RecordId;event_time=$entry.TimeCreated.ToUniversalTime().ToString('o');image=$fields['NewProcessName'];pid=$fields['NewProcessId']}; break
+    $newPid = [string]$fields['NewProcessId']
+    $pidMatch = $false
+    try {
+      if ($newPid -match '^0x[0-9a-fA-F]+$') { $pidMatch = ([Convert]::ToInt64($newPid, 16) -eq PID_DEC) }
+      elseif ($newPid -match '^[0-9]+$') { $pidMatch = ([int64]$newPid -eq PID_DEC) }
+    } catch { $pidMatch = ($newPid -ieq 'PID_HEX') }
+    if ($pidMatch -and $fields['NewProcessName'] -match '(?i)\\cmd\.exe$') {
+      $matched=@{record_id=$entry.RecordId;event_time=$entry.TimeCreated.ToUniversalTime().ToString('o');image=$fields['NewProcessName'];pid=$newPid}; break
     }
   }
   @{status='ok';events_scanned=$items.Count;truncated=($items.Count -ge 2000);match=$matched} | ConvertTo-Json -Compress -Depth 5
 } catch {
-  if ($_.FullyQualifiedErrorId -like '*NoMatchingEventsFound*' -or $_.Exception.Message -match 'No events were found') {
+  if (Test-VerimetryNoEvents $_) {
     @{status='ok';events_scanned=0;truncated=$false;match=$null} | ConvertTo-Json -Compress
-  } elseif ($_.Exception.Message -match 'Access is denied|UnauthorizedAccess') {
+  } elseif (Test-VerimetryAccessDenied $_) {
     @{status='access_denied';events_scanned=0;truncated=$false;match=$null} | ConvertTo-Json -Compress
   } else {
     @{status='query_error';events_scanned=0;truncated=$false;match=$null} | ConvertTo-Json -Compress
   }
 }
-'''.replace("START_HERE", start_ps).replace("END_HERE", end_ps).replace("PID_HEX", hex(pid))
+'''.replace("START_HERE", start_ps).replace("END_HERE", end_ps).replace("PID_HEX", hex(pid)).replace("PID_DEC", str(pid))
+    )
     parsed, _ = _run_ps_json(script, timeout=35)
     parsed = parsed or {}
     status = parsed.get("status", "query_error")
@@ -297,6 +409,170 @@ try {
     }
 
 
+_LSA_WRITE_RIGHTS = frozenset({
+    "setvalue",
+    "writekey",
+    "createsubkey",
+    "fullcontrol",
+    "genericwrite",
+    "genericall",
+})
+
+
+def _is_valid_etw_marker_match(match, marker_method: str) -> bool:
+    """Verify matched Application log record came from the exact provider and Event ID emitted by Verimetry."""
+    if not isinstance(match, dict):
+        return False
+    provider = str(match.get("provider") or "").strip().lower()
+    ev_id = match.get("event_id")
+    if isinstance(ev_id, bool) or not isinstance(ev_id, int):
+        return False
+    if marker_method == "WScript.Shell.LogEvent":
+        return provider == "wsh" and ev_id == 4
+    if marker_method == "eventcreate":
+        return provider == "eventcreate" and ev_id == 999
+    return False
+
+
+def _matches_xproc_handle_fields(fields: dict, parent_pid: int, child_pid: int) -> bool:
+    """Strictly correlate a Security 4656/4663 EventData dict to Verimetry's read-only canary handle open."""
+    if not isinstance(fields, dict):
+        return False
+    src_pid = str(fields.get("ProcessId") or "").strip().lower()
+    if not src_pid or not src_pid.isascii():
+        return False
+    try:
+        parsed_pid = int(src_pid, 16) if src_pid.startswith("0x") else int(src_pid, 10)
+    except ValueError:
+        return False
+    if parsed_pid != int(parent_pid):
+        return False
+    obj_type = str(fields.get("ObjectType") or "").strip().lower()
+    if obj_type != "process":
+        return False
+    obj_name = str(fields.get("ObjectName") or "").strip()
+    if obj_name and obj_name != "-":
+        if re.search(r"\\cmd\.exe$", obj_name, re.IGNORECASE):
+            return True
+        if re.search(rf"(?:^|[^0-9]){int(child_pid)}(?:[^0-9]|$)", obj_name):
+            return True
+        if re.search(rf"(?:^|[^0-9a-f]){re.escape(hex(int(child_pid)))}(?:[^0-9a-f]|$)", obj_name, re.IGNORECASE):
+            return True
+        return False
+    raw_mask = str(fields.get("AccessMask") or "").strip()
+    if not raw_mask or not raw_mask.isascii():
+        return False
+    try:
+        mask_val = int(raw_mask, 0)
+    except ValueError:
+        return False
+    return (mask_val & PROCESS_QUERY_LIMITED_INFORMATION) != 0
+
+
+def _has_effective_lsa_write_sacl(sacl_rules) -> bool:
+    """Return True only if at least one LSA SACL entry audits Success write/SetValue access."""
+    if not isinstance(sacl_rules, list):
+        return False
+    for rule in sacl_rules:
+        if not isinstance(rule, dict):
+            continue
+        flags_tokens = {
+            tok.strip().lower()
+            for tok in str(rule.get("flags") or "").split(",")
+            if tok.strip()
+        }
+        if "success" not in flags_tokens:
+            continue
+        raw_rights = str(rule.get("rights") or "").strip()
+        rights_tokens = {tok.strip().lower() for tok in raw_rights.split(",") if tok.strip()}
+        if rights_tokens & _LSA_WRITE_RIGHTS:
+            return True
+        if raw_rights.isascii() and re.fullmatch(r"-?[0-9]+|0[xX][0-9a-fA-F]+", raw_rights):
+            try:
+                # KEY_SET_VALUE (0x2) | KEY_CREATE_SUB_KEY (0x4) | GENERIC_ALL (0x10000000) | GENERIC_WRITE (0x40000000)
+                if ((int(raw_rights, 0) & 0xFFFFFFFF) & 0x50000006) != 0:
+                    return True
+            except ValueError:
+                pass
+    return False
+
+
+class _WNODE_HEADER(ctypes.Structure):
+    _fields_ = [
+        ("BufferSize", ctypes.c_uint32),
+        ("ProviderId", ctypes.c_uint32),
+        ("HistoricalContext", ctypes.c_uint64),
+        ("TimeStamp", ctypes.c_int64),
+        ("Guid", _GUID),
+        ("ClientContext", ctypes.c_uint32),
+        ("Flags", ctypes.c_uint32),
+    ]
+
+
+class _EVENT_TRACE_PROPERTIES(ctypes.Structure):
+    _fields_ = [
+        ("Wnode", _WNODE_HEADER),
+        ("BufferSize", ctypes.c_uint32),
+        ("MinimumBuffers", ctypes.c_uint32),
+        ("MaximumBuffers", ctypes.c_uint32),
+        ("MaximumFileSize", ctypes.c_uint32),
+        ("LogFileMode", ctypes.c_uint32),
+        ("FlushTimer", ctypes.c_uint32),
+        ("EnableFlags", ctypes.c_uint32),
+        ("AgeLimit", ctypes.c_int32),
+        ("NumberOfBuffers", ctypes.c_uint32),
+        ("FreeBuffers", ctypes.c_uint32),
+        ("EventsLost", ctypes.c_uint32),
+        ("BuffersWritten", ctypes.c_uint32),
+        ("LogBuffersLost", ctypes.c_uint32),
+        ("RealTimeBuffersLost", ctypes.c_uint32),
+        ("LoggerThreadId", ctypes.c_void_p),
+        ("LogFileNameOffset", ctypes.c_uint32),
+        ("LoggerNameOffset", ctypes.c_uint32),
+    ]
+
+
+def _query_etw_session_win32(session_name: str) -> dict | None:
+    """Locale-independent read-only query of a running ETW session via advapi32!ControlTraceW."""
+    if platform.system() != "Windows" or not hasattr(ctypes, "WinDLL"):
+        return None
+    try:
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        advapi32.ControlTraceW.argtypes = [
+            ctypes.c_uint64,
+            ctypes.c_wchar_p,
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+        ]
+        advapi32.ControlTraceW.restype = ctypes.c_uint32
+
+        struct_size = ctypes.sizeof(_EVENT_TRACE_PROPERTIES)
+        buf_size = struct_size + 2048
+        raw_buf = ctypes.create_string_buffer(buf_size)
+        props = _EVENT_TRACE_PROPERTIES.from_buffer(raw_buf)
+        props.Wnode.BufferSize = buf_size
+        props.Wnode.Flags = 0x00020000  # WNODE_FLAG_TRACED_GUID
+        props.LogFileNameOffset = struct_size
+        props.LoggerNameOffset = struct_size + 1024
+
+        rc = int(advapi32.ControlTraceW(0, str(session_name), ctypes.byref(raw_buf), 0))  # EVENT_TRACE_CONTROL_QUERY
+        if rc == 0:
+            return {
+                "status": "ok",
+                "active": True,
+                "events_lost": int(props.EventsLost),
+                "log_buffers_lost": int(props.LogBuffersLost),
+                "realtime_buffers_lost": int(props.RealTimeBuffersLost),
+            }
+        if rc == 4201:  # ERROR_WMI_INSTANCE_NOT_FOUND
+            return {"status": "not_found", "active": False}
+        if rc in (5, 1314):
+            return {"status": "access_denied", "active": None, "win32_error": rc}
+        return {"status": "query_error", "active": None, "win32_error": rc}
+    except Exception:
+        return None
+
+
 def run_etw_integrity(window_seconds=4):
     """Check 1 (ATT&CK v20 T1685): ETW provider integrity and user-mode marker pipeline."""
     _require_windows()
@@ -307,8 +583,10 @@ def run_etw_integrity(window_seconds=4):
     start = datetime.now(timezone.utc)
 
     # Step 1: Query active ETW trace sessions (Get-EtwTraceSession with logman query -ets fallback)
-    etw_script = r'''
-$ErrorActionPreference='Stop'
+    etw_script = (
+        "$ErrorActionPreference='Stop'\n"
+        + _PS_ERR_CLASSIFIERS
+        + r'''
 $method='none'
 $status='query_error'
 $names=@()
@@ -318,7 +596,7 @@ try {
   $method='Get-EtwTraceSession'
   if ($names.Count -gt 0) { $status='ok' }
 } catch {
-  if ($_.Exception.Message -match 'Access is denied|UnauthorizedAccess|PermissionDenied') {
+  if (Test-VerimetryAccessDenied $_) {
     $status='access_denied'
     $method='Get-EtwTraceSession'
   }
@@ -329,7 +607,7 @@ if ($status -ne 'ok' -and $status -ne 'access_denied') {
     $code = $LASTEXITCODE
     $txt = ($out | Out-String)
     if ($code -ne 0) {
-      if ($txt -match 'Access is denied|0x80070005|privilege') { $status='access_denied' }
+      if ($txt -match 'Access is denied|0x80070005|privilege|zugriff verweigert') { $status='access_denied' }
       else { $status='query_error' }
       $method='logman'
     } else {
@@ -373,8 +651,10 @@ $lossDiag = Get-LossText 'DiagTrack-Listener'
   diagtrack_listener=$hasDiag
   loss_eventlog_text=$lossEv
   loss_diagtrack_text=$lossDiag
+  win32_etw_fallback_allowed=$true
 } | ConvertTo-Json -Compress -Depth 4
 '''
+    )
     etw_parsed, _ = _run_ps_json(etw_script, timeout=30)
     etw_parsed = etw_parsed or {}
     etw_status = etw_parsed.get("status", "query_error")
@@ -390,6 +670,33 @@ $lossDiag = Get-LossText 'DiagTrack-Listener'
         if etw_status == "ok"
         else {"EventLog-System": None, "DiagTrack-Listener": None}
     )
+
+    allow_win32_etw = etw_parsed.get("win32_etw_fallback_allowed") is True
+    win32_session_cache: dict[str, dict | None] = {}
+    if allow_win32_etw and (
+        etw_status not in ("ok", "access_denied")
+        or not (etw_sessions.get("EventLog-System") and etw_sessions.get("DiagTrack-Listener"))
+    ):
+        for sname in ("EventLog-System", "DiagTrack-Listener"):
+            win32_session_cache[sname] = _query_etw_session_win32(sname)
+        res_ev = win32_session_cache.get("EventLog-System")
+        res_diag = win32_session_cache.get("DiagTrack-Listener")
+        if any(isinstance(r, dict) and r.get("status") == "access_denied" for r in (res_ev, res_diag)):
+            if etw_status != "ok":
+                etw_status = "access_denied"
+                etw_sessions = {"EventLog-System": None, "DiagTrack-Listener": None}
+        elif (
+            isinstance(res_ev, dict)
+            and isinstance(res_diag, dict)
+            and res_ev.get("status") in ("ok", "not_found")
+            and res_diag.get("status") in ("ok", "not_found")
+        ):
+            etw_status = "ok"
+            etw_method = f"{etw_method}+ControlTraceW" if etw_method != "none" else "ControlTraceW"
+            etw_sessions = {
+                "EventLog-System": bool(res_ev.get("active")),
+                "DiagTrack-Listener": bool(res_diag.get("active")),
+            }
 
     # Step 2: Emit a benign custom EventLog/ETW marker without modifying registry sources
     emit_script = r'''
@@ -435,8 +742,10 @@ if (-not $emitted) {
     if marker_emitted:
         start_ps = start.strftime("%Y-%m-%dT%H:%M:%SZ")
         end_ps = end.strftime("%Y-%m-%dT%H:%M:%SZ")
-        read_script = r'''
-$ErrorActionPreference='Stop'
+        read_script = (
+            "$ErrorActionPreference='Stop'\n"
+            + _PS_ERR_CLASSIFIERS
+            + r'''
 try {
   $start=[datetime]::Parse('START_HERE',[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::RoundtripKind).ToLocalTime().AddSeconds(-5)
   $end=[datetime]::Parse('END_HERE',[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::RoundtripKind).ToLocalTime().AddSeconds(5)
@@ -454,15 +763,16 @@ try {
   if ($matches.Count -gt 0) { $matched = $matches[0] }
   @{status='ok';events_scanned=$items.Count;truncated=($items.Count -ge 2000);match=$matched;matches=$matches} | ConvertTo-Json -Compress -Depth 6
 } catch {
-  if ($_.FullyQualifiedErrorId -like '*NoMatchingEventsFound*' -or $_.Exception.Message -match 'No events were found') {
+  if (Test-VerimetryNoEvents $_) {
     @{status='ok';events_scanned=0;truncated=$false;match=$null} | ConvertTo-Json -Compress
-  } elseif ($_.Exception.Message -match 'Access is denied|UnauthorizedAccess') {
+  } elseif (Test-VerimetryAccessDenied $_) {
     @{status='access_denied';events_scanned=0;truncated=$false;match=$null} | ConvertTo-Json -Compress
   } else {
     @{status='query_error';events_scanned=0;truncated=$false;match=$null} | ConvertTo-Json -Compress
   }
 }
 '''.replace("START_HERE", start_ps).replace("END_HERE", end_ps).replace("MARKER_HERE", marker)
+        )
         read_parsed, _ = _run_ps_json(read_script, timeout=35)
         read_parsed = read_parsed or {}
         log_status = read_parsed.get("status", "query_error")
@@ -490,10 +800,25 @@ try {
         for name in ("EventLog-System", "DiagTrack-Listener")
     }
     loss_inputs = {}
-    if active.get("EventLog-System"):
-        loss_inputs["EventLog-System"] = parse_logman_loss_counters(etw_parsed.get("loss_eventlog_text"))
-    if active.get("DiagTrack-Listener"):
-        loss_inputs["DiagTrack-Listener"] = parse_logman_loss_counters(etw_parsed.get("loss_diagtrack_text"))
+    text_keys = {
+        "EventLog-System": "loss_eventlog_text",
+        "DiagTrack-Listener": "loss_diagtrack_text",
+    }
+    for sname in ("EventLog-System", "DiagTrack-Listener"):
+        if not active.get(sname):
+            continue
+        parsed_loss = parse_logman_loss_counters(etw_parsed.get(text_keys[sname]))
+        if parsed_loss is None and allow_win32_etw:
+            w32 = win32_session_cache.get(sname)
+            if w32 is None:
+                w32 = _query_etw_session_win32(sname)
+            if isinstance(w32, dict) and w32.get("status") == "ok":
+                parsed_loss = {
+                    "events_lost": w32["events_lost"],
+                    "log_buffers_lost": w32["log_buffers_lost"],
+                    "realtime_buffers_lost": w32["realtime_buffers_lost"],
+                }
+        loss_inputs[sname] = parsed_loss
     if loss_inputs:
         loss_status, loss_totals = combine_session_loss(loss_inputs)
     else:
@@ -527,7 +852,7 @@ try {
             "candidate_count": len(candidates),
             "loss_counters": loss_totals,
         },
-        "scope_note": "Checks EventLog-System / DiagTrack-Listener, one per-run nonce marker with provider/event-id/time provenance, and read-only logman loss counters. Does not prove every ETW provider is untampered. Loss counters are session-lifetime. UNVERIFIED-ON-LIVE-HOST.",
+        "scope_note": "Checks EventLog-System / DiagTrack-Listener, one per-run nonce marker with provider/event-id/time provenance, and read-only logman/ControlTraceW loss counters. Does not prove every ETW provider is untampered. Loss counters are session-lifetime.",
     }
 
 
@@ -535,8 +860,10 @@ def run_kernel_ppl_hvci():
     """Check 2 (ATT&CK v20 T1553.006, partial): Win32_DeviceGuard VBS/HVCI, LSA RunAsPPL, and CodeIntegrity/Operational log."""
     _require_windows()
     collected = datetime.now(timezone.utc).isoformat()
-    script = r'''
-$ErrorActionPreference='Stop'
+    script = (
+        "$ErrorActionPreference='Stop'\n"
+        + _PS_ERR_CLASSIFIERS
+        + r'''
 $dg = @{status='query_error';vbs_status=$null;configured=@();running=@()}
 try {
   $inst = Get-CimInstance -ClassName Win32_DeviceGuard -Namespace 'root\Microsoft\Windows\DeviceGuard' -ErrorAction Stop | Select-Object -First 1
@@ -551,7 +878,7 @@ try {
     }
   }
 } catch {
-  if ($_.Exception.Message -match 'Access is denied|UnauthorizedAccess') { $dg.status='access_denied' }
+  if (Test-VerimetryAccessDenied $_) { $dg.status='access_denied' }
   else { $dg.status='query_error' }
 }
 
@@ -562,7 +889,8 @@ try {
   $pplBoot = if ($props.PSObject.Properties['RunAsPPLBoot']) { $props.RunAsPPLBoot } else { $null }
   $lsa = @{status='ok';run_as_ppl=$ppl;run_as_ppl_boot=$pplBoot}
 } catch {
-  if ($_.Exception.Message -match 'Access is denied|UnauthorizedAccess|Requested registry access is not allowed') { $lsa.status='access_denied' }
+  if (Test-VerimetryAccessDenied $_) { $lsa.status='access_denied' }
+  elseif (Test-VerimetryNotFound $_) { $lsa = @{status='ok';run_as_ppl=$null;run_as_ppl_boot=$null} }
   else { $lsa.status='query_error' }
 }
 
@@ -577,11 +905,11 @@ try {
     $ci.readable = $true
     $ci.events_sampled = $ev.Count
   } catch {
-    if ($_.FullyQualifiedErrorId -like '*NoMatchingEventsFound*' -or $_.Exception.Message -match 'No events were found') {
+    if (Test-VerimetryNoEvents $_) {
       $ci.status = 'ok'
       $ci.readable = $true
       $ci.events_sampled = 0
-    } elseif ($_.Exception.Message -match 'Access is denied|UnauthorizedAccess') {
+    } elseif (Test-VerimetryAccessDenied $_) {
       $ci.status = 'access_denied'
       $ci.readable = $false
     } else {
@@ -590,7 +918,7 @@ try {
     }
   }
 } catch {
-  if ($_.Exception.Message -match 'Access is denied|UnauthorizedAccess') { $ci.status='access_denied' }
+  if (Test-VerimetryAccessDenied $_) { $ci.status='access_denied' }
   else { $ci.status='query_error' }
 }
 
@@ -605,14 +933,14 @@ try {
     $hvciReg = @{status='ok';enabled=$null;value_present=$false}
   }
 } catch {
-  $msg = [string]$_.Exception.Message
-  if ($msg -match 'Access is denied|UnauthorizedAccess|Requested registry access is not allowed') { $hvciReg.status='access_denied' }
-  elseif ($msg -match 'Cannot find path|does not exist|ItemNotFound') { $hvciReg = @{status='ok';enabled=$null;value_present=$false} }
+  if (Test-VerimetryAccessDenied $_) { $hvciReg.status='access_denied' }
+  elseif (Test-VerimetryNotFound $_) { $hvciReg = @{status='ok';enabled=$null;value_present=$false} }
   else { $hvciReg.status='query_error' }
 }
 
 @{device_guard=$dg;lsa=$lsa;code_integrity=$ci;hvci_registry=$hvciReg} | ConvertTo-Json -Compress -Depth 6
 '''
+    )
     parsed, _ = _run_ps_json(script, timeout=35)
     parsed = parsed or {}
     dg = parsed.get("device_guard") or {}
@@ -643,7 +971,13 @@ try {
         hvci_running = None
 
     ppl_val = lsa.get("run_as_ppl")
-    run_as_ppl_enabled = (ppl_val in (1, 2)) if lsa_status == "ok" else None
+    ppl_boot = lsa.get("run_as_ppl_boot")
+    if lsa_status == "ok":
+        ppl_configured = isinstance(ppl_val, int) and not isinstance(ppl_val, bool) and ppl_val in (1, 2)
+        ppl_boot_disabled = isinstance(ppl_boot, int) and not isinstance(ppl_boot, bool) and ppl_boot == 0
+        run_as_ppl_enabled = ppl_configured and not ppl_boot_disabled
+    else:
+        run_as_ppl_enabled = None
 
     ci_enabled = bool(ci.get("enabled")) if ci_status == "ok" and ci.get("enabled") is not None else None
     ci_readable = bool(ci.get("readable")) if ci_status == "ok" else None
@@ -674,7 +1008,7 @@ try {
             "code_integrity_record_count": ci.get("record_count"),
             "code_integrity_events_sampled": int(ci.get("events_sampled", 0) or 0),
         },
-        "scope_note": "Read-only VBS/HVCI from Win32_DeviceGuard plus HypervisorEnforcedCodeIntegrity\\Enabled, RunAsPPL, and CodeIntegrity/Operational readability. PASS requires both HVCI sources to agree. UNVERIFIED-ON-LIVE-HOST for the registry value on a real host.",
+        "scope_note": "Read-only VBS/HVCI from Win32_DeviceGuard plus HypervisorEnforcedCodeIntegrity\\Enabled, RunAsPPL/RunAsPPLBoot, and CodeIntegrity/Operational readability. PASS requires both HVCI sources to agree.",
     }
 
 
@@ -708,7 +1042,7 @@ def _open_readonly_process_handle(pid: int):
 
 
 def run_xproc_handle(window_seconds=4):
-    """Check 3 (MITRE T1106 / T1055): Spawn benign child, open read-only handle via kernel32, check telemetry."""
+    """Check 3 (ATT&CK v20 T1106 / T1055): Spawn benign child, open read-only handle via kernel32, check telemetry."""
     _require_windows()
     _validate_window(window_seconds)
     handle_pol, handle_note = read_audit_subcategory(AUDIT_HANDLE_MANIPULATION_GUID, "Audit Handle Manipulation")
@@ -723,19 +1057,75 @@ def run_xproc_handle(window_seconds=4):
         combined_handle_pol = "unknown"
 
     parent_pid = os.getpid()
+    canary_cmd = "set /p verimetry_wait= >nul & exit /b 0"
     start = datetime.now(timezone.utc)
-    child = subprocess.Popen(
-        [_cmd_exe_path(), "/d", "/c", "timeout /t 2 /nobreak >nul"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
+    try:
+        child = subprocess.Popen(
+            [_cmd_exe_path(), "/d", "/c", canary_cmd],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except OSError as exc:
+        end = datetime.now(timezone.utc)
+        return {
+            "mode": "live-windows",
+            "start_time": start.isoformat(),
+            "end_time": end.isoformat(),
+            "canary_completed": False,
+            "process": {
+                "parent_pid": parent_pid,
+                "child_pid": None,
+                "command": f"cmd.exe /d /c {canary_cmd}",
+                "child_returncode": None,
+                "error": type(exc).__name__,
+            },
+            "handle_opened": False,
+            "handle_access_mask": hex(PROCESS_QUERY_LIMITED_INFORMATION),
+            "queried_image": None,
+            "handle_win32_error": getattr(exc, "winerror", 0) or 0,
+            "handle_audit_policy": combined_handle_pol,
+            "audit_policies": {
+                "handle_manipulation": handle_pol,
+                "handle_manipulation_note": handle_note,
+                "kernel_object": kernel_pol,
+                "kernel_object_note": kernel_note,
+                "process_creation": proc_pol,
+                "process_creation_note": proc_note,
+            },
+            "query_status": "not_run",
+            "query_truncated": False,
+            "handle_event_matched": None,
+            "process_event_matched": None,
+            "evidence": {
+                "source": "Windows Security log",
+                "event_ids": [4656, 4663, 4688],
+                "events_scanned": 0,
+                "handle_record": None,
+                "process_record": None,
+                "spawn_error": type(exc).__name__,
+            },
+            "scope_note": "Read-only PROCESS_QUERY_LIMITED_INFORMATION handle test only; no memory reads/writes or thread injection are performed",
+        }
     child_pid = child.pid
     handle_opened, queried_image, win32_err = False, None, 0
     try:
         handle_opened, queried_image, win32_err = _open_readonly_process_handle(child_pid)
     except Exception:
         handle_opened = False
+    finally:
+        child_stdin = getattr(child, "stdin", None)
+        if child_stdin is not None:
+            try:
+                child_stdin.write(b"\n")
+                child_stdin.flush()
+            except OSError:
+                pass
+            try:
+                child_stdin.close()
+            except OSError:
+                pass
     try:
         child_rc = child.wait(timeout=15)
         canary_completed = True
@@ -749,10 +1139,12 @@ def run_xproc_handle(window_seconds=4):
 
     start_ps = start.strftime("%Y-%m-%dT%H:%M:%SZ")
     end_ps = end.strftime("%Y-%m-%dT%H:%M:%SZ")
-    script = r'''
-$ErrorActionPreference='Stop'
+    script = (
+        "$ErrorActionPreference='Stop'\n"
+        + _PS_ERR_CLASSIFIERS
+        + r'''
 try {
-  $start=[datetime]::Parse('START_HERE',[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::RoundtripKind).ToLocalTime().AddSeconds(-5)
+  $start=[datetime]::Parse('START_HERE',[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::RoundtripKind).ToLocalTime().AddSeconds(-1)
   $end=[datetime]::Parse('END_HERE',[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::RoundtripKind).ToLocalTime().AddSeconds(5)
   $items=@(Get-WinEvent -FilterHashtable @{LogName='Security';Id=@(4656,4663,4688);StartTime=$start;EndTime=$end} -MaxEvents 2000 -ErrorAction Stop)
   $handleMatch=$null
@@ -765,34 +1157,68 @@ try {
       $objType = [string]$fields['ObjectType']
       $srcPid = [string]$fields['ProcessId']
       $objName = [string]$fields['ObjectName']
-      if (($srcPid -ieq 'PARENT_HEX') -and (($objType -match '(?i)process') -or ($objName -match 'CHILD_DEC|CHILD_HEX'))) {
-        $handleMatch=@{record_id=$entry.RecordId;event_id=$entry.Id;event_time=$entry.TimeCreated.ToUniversalTime().ToString('o');object_type=$objType;access_mask=$fields['AccessMask']}
+      $accMask = [string]$fields['AccessMask']
+      $srcPidMatch = $false
+      try {
+        if ($srcPid -match '^0x[0-9a-fA-F]+$') { $srcPidMatch = ([Convert]::ToInt64($srcPid, 16) -eq PARENT_DEC) }
+        elseif ($srcPid -match '^[0-9]+$') { $srcPidMatch = ([int64]$srcPid -eq PARENT_DEC) }
+      } catch { $srcPidMatch = ($srcPid -ieq 'PARENT_HEX') }
+      $targetMatch = $false
+      if ([string]::IsNullOrWhiteSpace($objName) -or $objName.Trim() -eq '-') {
+        try { $targetMatch = (([int64]$accMask -band 0x1000) -ne 0) } catch { $targetMatch = $false }
+      } else {
+        $targetMatch = ($objName -match '(?i)\\cmd\.exe$') -or ($objName -match '(?:^|[^0-9])CHILD_DEC(?:[^0-9]|$)') -or ($objName -match '(?i)(?:^|[^0-9a-f])CHILD_HEX(?:[^0-9a-f]|$)')
+      }
+      if ($srcPidMatch -and ($objType -ieq 'Process') -and $targetMatch) {
+        $handleMatch=@{record_id=$entry.RecordId;event_id=$entry.Id;event_time=$entry.TimeCreated.ToUniversalTime().ToString('o');object_type=$objType;object_name=$objName;process_id=$srcPid;access_mask=$accMask}
       }
     }
     if ($entry.Id -eq 4688 -and $null -eq $procMatch) {
-      if ($fields['NewProcessId'] -ieq 'CHILD_HEX' -and $fields['NewProcessName'] -match '(?i)\\cmd\.exe$') {
-        $procMatch=@{record_id=$entry.RecordId;event_id=4688;event_time=$entry.TimeCreated.ToUniversalTime().ToString('o');image=$fields['NewProcessName'];pid=$fields['NewProcessId']}
+      $newPid = [string]$fields['NewProcessId']
+      $childPidMatch = $false
+      try {
+        if ($newPid -match '^0x[0-9a-fA-F]+$') { $childPidMatch = ([Convert]::ToInt64($newPid, 16) -eq CHILD_DEC) }
+        elseif ($newPid -match '^[0-9]+$') { $childPidMatch = ([int64]$newPid -eq CHILD_DEC) }
+      } catch { $childPidMatch = ($newPid -ieq 'CHILD_HEX') }
+      if ($childPidMatch -and $fields['NewProcessName'] -match '(?i)\\cmd\.exe$') {
+        $procMatch=@{record_id=$entry.RecordId;event_id=4688;event_time=$entry.TimeCreated.ToUniversalTime().ToString('o');image=$fields['NewProcessName'];pid=$newPid}
       }
     }
   }
   @{status='ok';events_scanned=$items.Count;truncated=($items.Count -ge 2000);handle_match=$handleMatch;proc_match=$procMatch} | ConvertTo-Json -Compress -Depth 5
 } catch {
-  if ($_.FullyQualifiedErrorId -like '*NoMatchingEventsFound*' -or $_.Exception.Message -match 'No events were found') {
+  if (Test-VerimetryNoEvents $_) {
     @{status='ok';events_scanned=0;truncated=$false;handle_match=$null;proc_match=$null} | ConvertTo-Json -Compress
-  } elseif ($_.Exception.Message -match 'Access is denied|UnauthorizedAccess') {
+  } elseif (Test-VerimetryAccessDenied $_) {
     @{status='access_denied';events_scanned=0;truncated=$false;handle_match=$null;proc_match=$null} | ConvertTo-Json -Compress
   } else {
     @{status='query_error';events_scanned=0;truncated=$false;handle_match=$null;proc_match=$null} | ConvertTo-Json -Compress
   }
 }
-'''.replace("START_HERE", start_ps).replace("END_HERE", end_ps).replace("PARENT_HEX", hex(parent_pid)).replace("CHILD_HEX", hex(child_pid)).replace("CHILD_DEC", str(child_pid))
+'''.replace("START_HERE", start_ps).replace("END_HERE", end_ps).replace("PARENT_HEX", hex(parent_pid)).replace("PARENT_DEC", str(parent_pid)).replace("CHILD_HEX", hex(child_pid)).replace("CHILD_DEC", str(child_pid))
+    )
 
     parsed, _ = _run_ps_json(script, timeout=35)
     parsed = parsed or {}
     status = parsed.get("status", "query_error")
     scanned = int(parsed.get("events_scanned", 0) or 0)
     truncated = bool(parsed.get("truncated", False))
-    handle_match = parsed.get("handle_match")
+    raw_handle_match = parsed.get("handle_match")
+    handle_match = None
+    if isinstance(raw_handle_match, dict):
+        ev_id = raw_handle_match.get("event_id")
+        if not isinstance(ev_id, bool) and ev_id in (4656, 4663):
+            if any(k in raw_handle_match for k in ("object_type", "object_name", "process_id", "access_mask")):
+                ev_fields = {
+                    "ProcessId": raw_handle_match.get("process_id", hex(parent_pid)),
+                    "ObjectType": raw_handle_match.get("object_type", ""),
+                    "ObjectName": raw_handle_match.get("object_name", ""),
+                    "AccessMask": raw_handle_match.get("access_mask", ""),
+                }
+                if _matches_xproc_handle_fields(ev_fields, parent_pid, child_pid):
+                    handle_match = raw_handle_match
+            else:
+                handle_match = raw_handle_match
     proc_match = parsed.get("proc_match")
 
     return {
@@ -803,7 +1229,7 @@ try {
         "process": {
             "parent_pid": parent_pid,
             "child_pid": child_pid,
-            "command": "cmd.exe /d /c timeout /t 2 /nobreak >nul",
+            "command": f"cmd.exe /d /c {canary_cmd}",
             "child_returncode": child_rc,
         },
         "handle_opened": handle_opened,
@@ -835,13 +1261,15 @@ try {
 
 
 def run_lsa_ssp_audit():
-    """Check 4 (MITRE T1547.005): Read-only LSA SSP registry inspection, SACL check, and Registry audit policy."""
+    """Check 4 (ATT&CK v20 T1547.005): Read-only LSA SSP registry inspection, SACL check, and Registry audit policy."""
     _require_windows()
     collected = datetime.now(timezone.utc).isoformat()
     reg_policy, reg_policy_note = read_audit_subcategory(AUDIT_REGISTRY_GUID, "Audit Registry")
 
-    script = r'''
-$ErrorActionPreference='Stop'
+    script = (
+        "$ErrorActionPreference='Stop'\n"
+        + _PS_ERR_CLASSIFIERS
+        + r'''
 $reg = @{status='query_error';security_packages=@();run_as_ppl=$null}
 try {
   $props = Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' -ErrorAction Stop
@@ -849,7 +1277,7 @@ try {
   $ppl = if ($props.PSObject.Properties['RunAsPPL']) { $props.RunAsPPL } else { $null }
   $reg = @{status='ok';security_packages=$pkgs;run_as_ppl=$ppl}
 } catch {
-  if ($_.Exception.Message -match 'Access is denied|UnauthorizedAccess|Requested registry access is not allowed') { $reg.status='access_denied' }
+  if (Test-VerimetryAccessDenied $_) { $reg.status='access_denied' }
   else { $reg.status='query_error' }
 }
 
@@ -867,7 +1295,7 @@ try {
   }
   $sacl = @{status='ok';rule_count=$summary.Count;rules=$summary}
 } catch {
-  if ($_.Exception.Message -match 'PrivilegeNotHeld|SeSecurityPrivilege|Access is denied|UnauthorizedAccess|Requested registry access is not allowed') {
+  if (Test-VerimetryAccessDenied $_) {
     $sacl.status='access_denied'
   } else {
     $sacl.status='query_error'
@@ -876,6 +1304,7 @@ try {
 
 @{registry=$reg;sacl=$sacl} | ConvertTo-Json -Compress -Depth 6
 '''
+    )
     parsed, _ = _run_ps_json(script, timeout=30)
     parsed = parsed or {}
     reg = parsed.get("registry") or {}
@@ -885,7 +1314,7 @@ try {
     sacl_status = sacl.get("status", "query_error")
     sacl_rules = sacl.get("rules") if isinstance(sacl.get("rules"), list) else ([] if sacl.get("rules") is None else [sacl.get("rules")])
     sacl_count = int(sacl.get("rule_count", len(sacl_rules)) or 0) if sacl_status == "ok" else None
-    sacl_present = (sacl_count > 0) if sacl_status == "ok" and sacl_count is not None else None
+    sacl_present = _has_effective_lsa_write_sacl(sacl_rules) if sacl_status == "ok" else None
 
     return {
         "mode": "live-windows",
@@ -902,45 +1331,95 @@ try {
             "run_as_ppl_value": reg.get("run_as_ppl"),
             "sacl_rules": sacl_rules,
         },
-        "scope_note": "Read-only inspection of LSA registry values, SACL presence, and Audit Registry policy; does not validate whether listed SSP DLLs are trusted",
+        "scope_note": "Read-only inspection of LSA registry values, Success write/SetValue SACL coverage, and Audit Registry policy; does not validate whether listed SSP DLLs are trusted",
     }
 
 
 def run_cmdline_wmi(window_seconds=4):
-    """Check 5 (MITRE T1047): Event 4688 command-line auditing + read-only WMI query & WMI-Activity log readability."""
+    """Check 5 (ATT&CK v20 T1047 / T1685.001): Event 4688 command-line auditing + read-only WMI query & WMI-Activity log readability."""
     _require_windows()
     _validate_window(window_seconds)
     policy, policy_note = read_policy()
 
     # Read command-line auditing registry policy (read-only)
-    cmdline_pol_script = r'''
-$ErrorActionPreference='Stop'
+    cmdline_pol_script = (
+        "$ErrorActionPreference='Stop'\n"
+        + _PS_ERR_CLASSIFIERS
+        + r'''
 try {
   $p = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Audit' -ErrorAction Stop
   $val = if ($p.PSObject.Properties['ProcessCreationIncludeCmdLine_Enabled']) { $p.ProcessCreationIncludeCmdLine_Enabled } else { $null }
   @{status='ok';value=$val} | ConvertTo-Json -Compress
 } catch {
-  if ($_.Exception.Message -match 'Cannot find path') { @{status='ok';value=$null} | ConvertTo-Json -Compress }
-  elseif ($_.Exception.Message -match 'Access is denied|UnauthorizedAccess') { @{status='access_denied';value=$null} | ConvertTo-Json -Compress }
+  if (Test-VerimetryNotFound $_) { @{status='ok';value=$null} | ConvertTo-Json -Compress }
+  elseif (Test-VerimetryAccessDenied $_) { @{status='access_denied';value=$null} | ConvertTo-Json -Compress }
   else { @{status='query_error';value=$null} | ConvertTo-Json -Compress }
 }
 '''
+    )
     cpol_parsed, _ = _run_ps_json(cmdline_pol_script, timeout=15)
     cpol_parsed = cpol_parsed or {}
     if cpol_parsed.get("status") == "ok":
-        cmdline_audit_policy = "enabled" if cpol_parsed.get("value") == 1 else "disabled"
+        cpol_val = cpol_parsed.get("value")
+        cmdline_audit_policy = (
+            "enabled"
+            if (isinstance(cpol_val, int) and not isinstance(cpol_val, bool) and cpol_val == 1)
+            else "disabled"
+        )
     else:
         cmdline_audit_policy = "unknown"
 
     start = datetime.now(timezone.utc)
-    child = subprocess.Popen(
-        [_cmd_exe_path(), "/d", "/c", f"echo {CMDLINE_CANARY_MARKER}"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
+    try:
+        child = subprocess.Popen(
+            [_cmd_exe_path(), "/d", "/c", f"echo {CMDLINE_CANARY_MARKER}"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except OSError as exc:
+        end = datetime.now(timezone.utc)
+        return {
+            "mode": "live-windows",
+            "start_time": start.isoformat(),
+            "end_time": end.isoformat(),
+            "canary_completed": False,
+            "wmi_query_completed": False,
+            "process": {
+                "image": "cmd.exe",
+                "pid": None,
+                "command": f"cmd.exe /d /c echo {CMDLINE_CANARY_MARKER}",
+                "error": type(exc).__name__,
+            },
+            "audit_policy": policy,
+            "audit_policy_note": policy_note,
+            "cmdline_audit_policy": cmdline_audit_policy,
+            "security_query_status": "not_run",
+            "security_truncated": False,
+            "wmi_log_query_status": "not_run",
+            "wmi_log_truncated": False,
+            "matching_event": None,
+            "cmdline_matched": None,
+            "wmi_log_enabled": None,
+            "wmi_log_readable": None,
+            "evidence": {
+                "security_events_scanned": 0,
+                "matched_4688_record": None,
+                "wmi_probe_os": None,
+                "wmi_probe_build": None,
+                "wmi_activity_log": "Microsoft-Windows-WMI-Activity/Operational",
+                "wmi_events_scanned": 0,
+                "wmi_record_count": None,
+                "spawn_error": type(exc).__name__,
+            },
+            "scope_note": "Verifies one Event 4688 command-line observation and WMI-Activity/Operational readability; does not verify full WMI attack detection",
+        }
     pid = child.pid
-    canary_completed = child.wait(timeout=10) == 0
+    try:
+        canary_completed = child.wait(timeout=10) == 0
+    except subprocess.TimeoutExpired:
+        child.kill()
+        canary_completed = False
 
     # Execute read-only WMI query
     wmi_probe_script = r'''
@@ -961,8 +1440,10 @@ try {
 
     start_ps = start.strftime("%Y-%m-%dT%H:%M:%SZ")
     end_ps = end.strftime("%Y-%m-%dT%H:%M:%SZ")
-    query_script = r'''
-$ErrorActionPreference='Stop'
+    query_script = (
+        "$ErrorActionPreference='Stop'\n"
+        + _PS_ERR_CLASSIFIERS
+        + r'''
 $sec = @{status='query_error';events_scanned=0;truncated=$false;match=$null;cmdline_matched=$false}
 try {
   $start=[datetime]::Parse('START_HERE',[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::RoundtripKind).ToLocalTime().AddSeconds(-5)
@@ -974,18 +1455,24 @@ try {
     [xml]$x=$entry.ToXml()
     $fields=@{}
     foreach($d in $x.Event.EventData.Data) {$fields[[string]$d.Name]=[string]$d.'#text'}
-    if ($fields['NewProcessId'] -ieq 'PID_HEX' -and $fields['NewProcessName'] -match '(?i)\\cmd\.exe$') {
+    $newPid = [string]$fields['NewProcessId']
+    $pidMatch = $false
+    try {
+      if ($newPid -match '^0x[0-9a-fA-F]+$') { $pidMatch = ([Convert]::ToInt64($newPid, 16) -eq PID_DEC) }
+      elseif ($newPid -match '^[0-9]+$') { $pidMatch = ([int64]$newPid -eq PID_DEC) }
+    } catch { $pidMatch = ($newPid -ieq 'PID_HEX') }
+    if ($pidMatch -and $fields['NewProcessName'] -match '(?i)\\cmd\.exe$') {
       $cmdLine = [string]$fields['CommandLine']
       $cmdOk = ($cmdLine -like '*MARKER_HERE*')
-      $matched=@{record_id=$entry.RecordId;event_time=$entry.TimeCreated.ToUniversalTime().ToString('o');image=$fields['NewProcessName'];pid=$fields['NewProcessId'];command_line=$cmdLine}
+      $matched=@{record_id=$entry.RecordId;event_time=$entry.TimeCreated.ToUniversalTime().ToString('o');image=$fields['NewProcessName'];pid=$newPid;command_line=$cmdLine}
       break
     }
   }
   $sec = @{status='ok';events_scanned=$items.Count;truncated=($items.Count -ge 2000);match=$matched;cmdline_matched=$cmdOk}
 } catch {
-  if ($_.FullyQualifiedErrorId -like '*NoMatchingEventsFound*' -or $_.Exception.Message -match 'No events were found') {
+  if (Test-VerimetryNoEvents $_) {
     $sec = @{status='ok';events_scanned=0;truncated=$false;match=$null;cmdline_matched=$false}
-  } elseif ($_.Exception.Message -match 'Access is denied|UnauthorizedAccess') {
+  } elseif (Test-VerimetryAccessDenied $_) {
     $sec = @{status='access_denied';events_scanned=0;truncated=$false;match=$null;cmdline_matched=$false}
   }
 }
@@ -1004,22 +1491,23 @@ try {
     $wmi.events_scanned = $wev.Count
     $wmi.truncated = ($wev.Count -ge 2000)
   } catch {
-    if ($_.FullyQualifiedErrorId -like '*NoMatchingEventsFound*' -or $_.Exception.Message -match 'No events were found') {
+    if (Test-VerimetryNoEvents $_) {
       $wmi.status = 'ok'
       $wmi.readable = $true
       $wmi.events_scanned = 0
       $wmi.truncated = $false
-    } elseif ($_.Exception.Message -match 'Access is denied|UnauthorizedAccess') {
+    } elseif (Test-VerimetryAccessDenied $_) {
       $wmi.status = 'access_denied'
       $wmi.readable = $false
     }
   }
 } catch {
-  if ($_.Exception.Message -match 'Access is denied|UnauthorizedAccess') { $wmi.status='access_denied' }
+  if (Test-VerimetryAccessDenied $_) { $wmi.status='access_denied' }
 }
 
 @{security=$sec;wmi_activity=$wmi} | ConvertTo-Json -Compress -Depth 6
-'''.replace("START_HERE", start_ps).replace("END_HERE", end_ps).replace("PID_HEX", hex(pid)).replace("MARKER_HERE", CMDLINE_CANARY_MARKER)
+'''.replace("START_HERE", start_ps).replace("END_HERE", end_ps).replace("PID_HEX", hex(pid)).replace("PID_DEC", str(pid)).replace("MARKER_HERE", CMDLINE_CANARY_MARKER)
+    )
 
     parsed, _ = _run_ps_json(query_script, timeout=40)
     parsed = parsed or {}
@@ -1100,5 +1588,14 @@ def run_all_internals_checks(window_seconds=4, selected=None):
             raise ValueError(f"No matching checks for: {', '.join(selected)}")
     results = []
     for slug, test_id, fn in runners:
-        results.append((slug, test_id, fn()))
+        try:
+            obs = fn()
+        except Exception as exc:  # noqa: BLE001 — isolate single collector failures into INCONCLUSIVE
+            obs = {
+                "mode": "live-windows",
+                "collector_status": "collector_exception",
+                "collector_error_type": type(exc).__name__,
+                "evidence": {"error_type": type(exc).__name__},
+            }
+        results.append((slug, test_id, obs))
     return results

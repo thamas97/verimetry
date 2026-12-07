@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
+import html as html_lib
 import json
 import platform
 import re
@@ -41,13 +43,19 @@ from .gui import (
     load_directory_verdicts,
     relaunch_as_admin,
 )
-from .mappings import CHECK_MAPPINGS, COMPARISON_DRIFT_CONTEXT, compact_compliance_pills
+from .mappings import (
+    CHECK_MAPPINGS,
+    COMPARISON_DRIFT_CONTEXT,
+    COMPLIANCE_SCOPE_NOTE,
+    compact_compliance_pills,
+)
 from .receipts import extract_unverified_receipt, init_keys, load_json_strict, verify
 from .report import CHECK_REMEDIATION_GUIDANCE, _check_playbook
 
 DEFAULT_MSSP_NAME = "SecValMSSP"
 DEFAULT_CLIENT_NAME = "Acme Corp"
 _MAX_BODY_BYTES = 1_048_576
+_MAX_RECEIPT_FILE_BYTES = 4_194_304
 _SLUG_SAFE_RE = re.compile(r"[^a-z0-9]+")
 
 
@@ -56,39 +64,94 @@ def _slugify_tenant(name: str) -> str:
     return (cleaned[:48] or "tenant")
 
 
+def _js_string_literal(value: str) -> str:
+    """Serialize a string as an ASCII JS literal safe inside HTML <script> tags."""
+    return (
+        json.dumps(value, ensure_ascii=True)
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+    )
+
+
 def _is_valid_localhost_host(host_header: str | None, expected_port: int) -> bool:
-    """Allow only `127.0.0.1` or `localhost` matching the bound ephemeral port."""
+    """Allow only `127.0.0.1:<port>` or `localhost:<port>` matching the bound port."""
     if not host_header:
         return False
     raw = host_header.strip().lower()
     if not raw or any(ch.isspace() for ch in raw) or "/" in raw or "@" in raw:
         return False
-    if ":" in raw:
-        hostname, port_str = raw.rsplit(":", 1)
-        if hostname not in ("127.0.0.1", "localhost"):
-            return False
-        if not port_str.isdigit() or int(port_str) != expected_port:
-            return False
-        return True
-    return raw in ("127.0.0.1", "localhost")
+    allowed = {f"127.0.0.1:{expected_port}", f"localhost:{expected_port}"}
+    if expected_port == 80:
+        allowed.update({"127.0.0.1", "localhost"})
+    return raw in allowed
 
 
 def _is_valid_localhost_origin(origin_header: str | None, expected_port: int) -> bool:
-    """When Origin is present on a POST, require exact http://127.0.0.1:<port> or http://localhost:<port>."""
-    if not origin_header:
+    """Validate an explicit Origin header against exact http://127.0.0.1:<port> or http://localhost:<port>."""
+    if origin_header is None:
         return True
+    raw = origin_header.strip()
+    if not raw:
+        return False
     try:
-        parsed = urlsplit(origin_header.strip())
+        parsed = urlsplit(raw)
     except Exception:
         return False
+    allowed_netlocs = {f"127.0.0.1:{expected_port}", f"localhost:{expected_port}"}
+    if expected_port == 80:
+        allowed_netlocs.update({"127.0.0.1", "localhost"})
     return (
         parsed.scheme == "http"
-        and (parsed.hostname or "").lower() in ("127.0.0.1", "localhost")
-        and parsed.port == expected_port
-        and parsed.path in ("", "/")
+        and parsed.username is None
+        and parsed.password is None
+        and parsed.netloc.lower() in allowed_netlocs
+        and parsed.path == ""
         and not parsed.query
         and not parsed.fragment
     )
+
+
+def _is_valid_localhost_referer(referer_header: str | None, expected_port: int) -> bool:
+    """When Referer is present on a POST, require its origin to match this localhost server."""
+    if referer_header is None:
+        return True
+    raw = referer_header.strip()
+    if not raw:
+        return False
+    try:
+        parsed = urlsplit(raw)
+    except Exception:
+        return False
+    allowed_netlocs = {f"127.0.0.1:{expected_port}", f"localhost:{expected_port}"}
+    if expected_port == 80:
+        allowed_netlocs.update({"127.0.0.1", "localhost"})
+    return (
+        parsed.scheme == "http"
+        and parsed.username is None
+        and parsed.password is None
+        and parsed.netloc.lower() in allowed_netlocs
+    )
+
+
+def _is_valid_fetch_site(sec_fetch_site: str | None) -> bool:
+    """Reject cross-site and cross-port same-site browser fetches on API endpoints."""
+    if sec_fetch_site is None:
+        return True
+    return sec_fetch_site.strip().lower() in ("same-origin", "none")
+
+
+def _resolve_within_workdir(raw_path: str | Path, workdir: Path) -> Path | None:
+    """Resolve a user-supplied path and return it only if strictly contained within workdir."""
+    try:
+        base = workdir.resolve()
+        candidate = Path(str(raw_path))
+        resolved = candidate.resolve() if candidate.is_absolute() else (base / candidate).resolve()
+        if not resolved.is_relative_to(base):
+            return None
+        return resolved
+    except Exception:
+        return None
 
 
 def _enrich_check_item(item: dict[str, Any], public_key_path: str | None = None) -> dict[str, Any]:
@@ -150,12 +213,10 @@ def _enrich_check_item(item: dict[str, Any], public_key_path: str | None = None)
 
 
 def _resolve_receipt_public_key(receipt_path: Path, workdir: Path, explicit_pub: str | None = None) -> Path | None:
-    """Resolve the trusted Ed25519 public key for a given receipt file."""
+    """Resolve the trusted Ed25519 public key strictly within workdir for a given receipt file."""
     if explicit_pub:
-        p = Path(explicit_pub)
-        if not p.is_absolute():
-            p = (workdir / p).resolve()
-        if p.exists() and p.is_file():
+        p = _resolve_within_workdir(explicit_pub, workdir)
+        if p is not None and p.exists() and p.is_file() and p.suffix.lower() == ".pem":
             return p
         return None
     shared_pub = workdir / "verimetry-key.pub.pem"
@@ -181,17 +242,34 @@ def _resolve_receipt_public_key(receipt_path: Path, workdir: Path, explicit_pub:
     return candidates[0]
 
 
+def _verify_receipt_file_status(receipt_path: Path, pub_path: Path | None) -> tuple[bool, str]:
+    """Run real DSSE Ed25519 + deterministic rule verification on a local receipt file."""
+    if pub_path is None or not pub_path.exists() or not pub_path.is_file():
+        return False, "No trusted Ed25519 public key found in workspace"
+    try:
+        if receipt_path.stat().st_size > _MAX_RECEIPT_FILE_BYTES:
+            return False, "Receipt file exceeds maximum allowed size"
+        pack = load_json_strict(receipt_path)
+        ok, why = verify(pack, pub_path)
+        return bool(ok), str(why)
+    except Exception as exc:
+        return False, f"Verification failed: {exc}"
+
+
 def _load_comparison_bundle(compare_dir: Path, workdir: Path) -> dict[str, Any] | None:
     """Load comparison-receipt.json from compare_dir into structured API payload."""
     rec_path = compare_dir / "comparison-receipt.json"
     if not rec_path.exists() or not rec_path.is_file():
         return None
     try:
+        if rec_path.stat().st_size > _MAX_RECEIPT_FILE_BYTES:
+            return None
         pack = load_json_strict(rec_path)
         rec, payload_sha, keyid, payload_type = extract_unverified_receipt(pack)
     except Exception:
         return None
     pub_path = _resolve_receipt_public_key(rec_path, workdir)
+    sig_ok, sig_msg = _verify_receipt_file_status(rec_path, pub_path)
     obs = rec.get("observation") or {}
     raw_transitions = obs.get("transitions") or []
     enriched_transitions: list[dict[str, Any]] = []
@@ -251,6 +329,8 @@ def _load_comparison_bundle(compare_dir: Path, workdir: Path) -> dict[str, Any] 
                 "public_key_path": str(pub_path) if pub_path else "",
                 "receipt_sha256": str(tr.get("after_sha256") or payload_sha),
                 "pubkey_fingerprint": str(tr.get("after_signer_fingerprint") or keyid),
+                "signature_verified": sig_ok,
+                "verification_message": sig_msg,
                 "remediation": enriched["remediation"],
                 "customer_summary": enriched["customer_summary"],
             }
@@ -263,6 +343,8 @@ def _load_comparison_bundle(compare_dir: Path, workdir: Path) -> dict[str, Any] 
         "report_path": str(compare_dir / "comparison-report.html"),
         "receipt_sha256": payload_sha,
         "pubkey_fingerprint": keyid,
+        "signature_verified": sig_ok,
+        "verification_message": sig_msg,
         "payload_type": payload_type,
         "created_at": str(rec.get("created_at") or ""),
         "host": str(target_meta.get("host") or platform.node()),
@@ -300,14 +382,35 @@ def _load_run_bundle(
 ) -> dict[str, Any] | None:
     """Load an assessment directory of signed receipt-*.json files into a fleet/active-run bundle."""
     raw_checks = load_directory_verdicts(run_dir)
+    all_receipt_files = sorted(
+        p for p in run_dir.glob("receipt-*.json") if p.name != "comparison-receipt.json"
+    ) if run_dir.exists() and run_dir.is_dir() else []
     if not raw_checks:
         return None
     shared_pub = workdir / "verimetry-key.pub.pem"
     pub_path = _resolve_dir_public_key(run_dir, shared_pub)
     pub_str = str(pub_path) if pub_path else ""
-    checks = [_enrich_check_item(c, public_key_path=pub_str) for c in raw_checks]
+    checks: list[dict[str, Any]] = []
+    parsed_paths: set[Path] = set()
+    for raw_chk in raw_checks:
+        enriched = _enrich_check_item(raw_chk, public_key_path=pub_str)
+        rec_p = Path(enriched["receipt_path"])
+        parsed_paths.add(rec_p.resolve())
+        chk_ok, chk_msg = _verify_receipt_file_status(rec_p, pub_path)
+        enriched["signature_verified"] = chk_ok
+        enriched["verification_message"] = chk_msg
+        checks.append(enriched)
+    corrupted_files = [p.name for p in all_receipt_files if p.resolve() not in parsed_paths]
     counts = count_verdicts(checks)
     primary = checks[0]
+    bundle_verified = (not corrupted_files) and all(bool(c.get("signature_verified")) for c in checks)
+    first_failure = next((c["verification_message"] for c in checks if not c.get("signature_verified")), "")
+    if corrupted_files:
+        bundle_ver_msg = f"Corrupted or unreadable receipt file(s): {', '.join(corrupted_files)}"
+    elif bundle_verified:
+        bundle_ver_msg = primary.get("verification_message", "DSSE Ed25519 signature verified")
+    else:
+        bundle_ver_msg = first_failure or "One or more receipts failed DSSE Ed25519 verification"
 
     mitre_ids: list[str] = []
     all_pci: list[str] = []
@@ -346,6 +449,8 @@ def _load_run_bundle(
         "public_key_path": pub_str,
         "receipt_sha256": primary["receipt_sha256"],
         "pubkey_fingerprint": primary["pubkey_fingerprint"],
+        "signature_verified": bundle_verified,
+        "verification_message": bundle_ver_msg,
         "created_at": created_at,
         "counts": counts,
         "mitre_ids": mitre_ids,
@@ -421,6 +526,8 @@ def _discover_workspace_state(
                 "public_key_path": comparison["public_key_path"],
                 "receipt_sha256": comparison["receipt_sha256"],
                 "pubkey_fingerprint": comparison["pubkey_fingerprint"],
+                "signature_verified": comparison["signature_verified"],
+                "verification_message": comparison["verification_message"],
                 "created_at": comparison["created_at"],
                 "counts": comparison["counts"],
                 "mitre_ids": mitre_ids,
@@ -443,6 +550,7 @@ def _discover_workspace_state(
                 "verdict": comparison["verdict"],
                 "receipt_sha256": comparison["receipt_sha256"],
                 "pubkey_fingerprint": comparison["pubkey_fingerprint"],
+                "signature_verified": comparison["signature_verified"],
                 "created_at": comparison["created_at"],
             }
         )
@@ -461,6 +569,7 @@ def _discover_workspace_state(
                         "verdict": chk["verdict"],
                         "receipt_sha256": chk["receipt_sha256"],
                         "pubkey_fingerprint": chk["pubkey_fingerprint"],
+                        "signature_verified": chk["signature_verified"],
                         "created_at": chk.get("created_at") or "",
                     }
                 )
@@ -510,6 +619,7 @@ def _discover_workspace_state(
                     "verdict": chk["verdict"],
                     "receipt_sha256": chk["receipt_sha256"],
                     "pubkey_fingerprint": chk["pubkey_fingerprint"],
+                    "signature_verified": chk["signature_verified"],
                     "created_at": chk.get("created_at") or "",
                 }
             )
@@ -605,13 +715,20 @@ def render_control_plane_html(
     initial_mssp: str = DEFAULT_MSSP_NAME,
     initial_client: str = DEFAULT_CLIENT_NAME,
     version: str = __version__,
+    script_nonce: str | None = None,
 ) -> str:
     """Render the self-contained 2027 Cryptographic Precision Control Plane dashboard (zero CDNs)."""
-    safe_token_js = json.dumps(session_token).replace("</", "<\\/")
-    safe_mssp_js = json.dumps(initial_mssp).replace("</", "<\\/")
-    safe_client_js = json.dumps(initial_client).replace("</", "<\\/")
-    safe_version = version.replace("<", "").replace(">", "")
-    safe_issue_url_js = json.dumps(ISSUE_FEEDBACK_URL).replace("</", "<\\/")
+    nonce_val = script_nonce if script_nonce else secrets.token_urlsafe(16)
+    safe_nonce_attr = html_lib.escape(nonce_val, quote=True)
+    safe_token_js = _js_string_literal(session_token)
+    safe_mssp_js = _js_string_literal(initial_mssp)
+    safe_client_js = _js_string_literal(initial_client)
+    safe_mssp_html = html_lib.escape(initial_mssp, quote=True)
+    safe_client_html = html_lib.escape(initial_client, quote=True)
+    safe_version = html_lib.escape(version, quote=True)
+    safe_banner_html = html_lib.escape(READONLY_BANNER_TEXT, quote=True)
+    safe_scope_html = html_lib.escape(COMPLIANCE_SCOPE_NOTE, quote=True)
+    safe_issue_url_js = _js_string_literal(ISSUE_FEEDBACK_URL)
 
     return f"""<!doctype html>
 <html lang="en" data-theme="dark">
@@ -1449,13 +1566,13 @@ tr.selected-row {{ background: var(--sky-soft); }}
     </div>
 
     <div class="perspective-switcher" role="tablist" aria-label="Control Plane Perspective">
-      <button type="button" class="persp-btn" id="tab-mssp" role="tab" aria-selected="true" aria-controls="view-mssp" onclick="setPerspective('mssp')">MSSP Multi-Tenant Command</button>
-      <button type="button" class="persp-btn" id="tab-customer" role="tab" aria-selected="false" aria-controls="view-customer" onclick="setPerspective('customer')">Customer Trust Portal</button>
+      <button type="button" class="persp-btn" id="tab-mssp" role="tab" aria-selected="true" aria-controls="view-mssp">MSSP Multi-Tenant Command</button>
+      <button type="button" class="persp-btn" id="tab-customer" role="tab" aria-selected="false" aria-controls="view-customer">Customer Trust Portal</button>
     </div>
 
     <div class="topbar-utils">
-      <button type="button" class="btn-sm" id="btn-issue-copy" onclick="copyIssueSummary()" title="Copy anonymized 5-line Issue #1 report (zero hostnames, zero private keys)">Copy Issue #1 Summary</button>
-      <button type="button" class="btn-sm" id="btn-theme" onclick="toggleTheme()">Executive Light</button>
+      <button type="button" class="btn-sm" id="btn-issue-copy" title="Copy anonymized 5-line Issue #1 report (zero hostnames, zero private keys)">Copy Issue #1 Summary</button>
+      <button type="button" class="btn-sm" id="btn-theme">Executive Light</button>
     </div>
   </div>
 </header>
@@ -1470,8 +1587,8 @@ tr.selected-row {{ background: var(--sky-soft); }}
         <span class="seal-note">MSSP Command &amp; Customer Trust Portal read the exact same DSSE v1 Ed25519 signed receipt.</span>
       </div>
       <div class="no-print" style="display:flex;gap:8px;flex-wrap:wrap">
-        <button type="button" class="btn-sm" id="btn-toggle-tamper" onclick="toggleTamperDrawer()">Inspect &amp; Simulate 1-Byte Tamper</button>
-        <button type="button" class="btn-sm" id="btn-copy-verify-cli" onclick="copyVerifyCli()">Copy Verify CLI</button>
+        <button type="button" class="btn-sm" id="btn-toggle-tamper">Inspect &amp; Simulate 1-Byte Tamper</button>
+        <button type="button" class="btn-sm" id="btn-copy-verify-cli">Copy Verify CLI</button>
       </div>
     </div>
     <div class="seal-hashes">
@@ -1483,8 +1600,8 @@ tr.selected-row {{ background: var(--sky-soft); }}
     <div id="tamper-drawer" class="tamper-drawer" aria-label="DSSE Signature Verifier and 1-Byte Tamper Trap">
       <div class="tamper-controls">
         <select id="tamper-receipt-select" aria-label="Select signed DSSE receipt to verify"></select>
-        <button type="button" class="btn-pass btn-sm" id="btn-verify-intact" onclick="runVerifyApi(false)">Verify Intact Receipt</button>
-        <button type="button" class="btn-danger btn-sm" id="btn-verify-tamper" onclick="runVerifyApi(true)">Simulate 1-Byte Tamper</button>
+        <button type="button" class="btn-pass btn-sm" id="btn-verify-intact">Verify Intact Receipt</button>
+        <button type="button" class="btn-danger btn-sm" id="btn-verify-tamper">Simulate 1-Byte Tamper</button>
       </div>
       <div id="tamper-result" class="tamper-result" style="display:none"></div>
     </div>
@@ -1497,22 +1614,22 @@ tr.selected-row {{ background: var(--sky-soft); }}
         <div class="runner-inputs">
           <div class="field">
             <label for="input-mssp">MSSP Name</label>
-            <input id="input-mssp" type="text" maxlength="120" placeholder="SecValMSSP" oninput="onLabelsInput()" onchange="syncLabels()">
+            <input id="input-mssp" type="text" maxlength="120" placeholder="SecValMSSP" value="{safe_mssp_html}">
           </div>
           <div class="field">
             <label for="input-client">Customer Tenant</label>
-            <input id="input-client" type="text" maxlength="120" placeholder="Acme Corp" oninput="onLabelsInput()" onchange="syncLabels()">
+            <input id="input-client" type="text" maxlength="120" placeholder="Acme Corp" value="{safe_client_html}">
           </div>
         </div>
         <div class="runner-actions">
-          <button type="button" class="btn-primary" id="btn-run-assess" onclick="runAssess('auto')">Run Live Assessment</button>
-          <button type="button" id="btn-relaunch-uac" onclick="relaunchElevated()">Relaunch Elevated (UAC)</button>
-          <button type="button" id="btn-compare" onclick="runCompare()">Compare Before &rarr; After</button>
-          <button type="button" class="btn-sm" id="btn-save-tenant" onclick="runAssess('tenant')" title="Run and save a separate signed bundle under tenants/ for this Customer Tenant">Save as Tenant Run</button>
+          <button type="button" class="btn-primary" id="btn-run-assess">Run Live Assessment</button>
+          <button type="button" id="btn-relaunch-uac">Relaunch Elevated (UAC)</button>
+          <button type="button" id="btn-compare">Compare Before &rarr; After</button>
+          <button type="button" class="btn-sm" id="btn-save-tenant" title="Run and save a separate signed bundle under tenants/ for this Customer Tenant">Save as Tenant Run</button>
         </div>
       </div>
       <div class="runner-foot">
-        <span>{READONLY_BANNER_TEXT}</span>
+        <span>{safe_banner_html}</span>
         <span id="runner-status" class="status-msg">Ready.</span>
       </div>
     </div>
@@ -1571,11 +1688,11 @@ tr.selected-row {{ background: var(--sky-soft); }}
     <section class="portal-hero">
       <div>
         <div class="portal-kicker">Verified Endpoint Telemetry Assurance</div>
-        <h1 id="portal-heading"><span id="portal-mssp">SecValMSSP</span> — Verified Telemetry Portal for <span id="portal-client">Acme Corp</span></h1>
+        <h1 id="portal-heading"><span id="portal-mssp">{safe_mssp_html}</span> — Verified Telemetry Portal for <span id="portal-client">{safe_client_html}</span></h1>
         <p id="portal-subtitle">Plain-English executive assurance reading from the exact same Ed25519-signed DSSE receipt audited by your MSSP. Missing visibility is reported transparently as INCONCLUSIVE rather than hidden.</p>
       </div>
       <div class="no-print">
-        <button type="button" class="btn-primary" onclick="exportExecutivePdf()">Export 1-Page Executive PDF</button>
+        <button type="button" class="btn-primary" id="btn-export-pdf">Export 1-Page Executive PDF</button>
       </div>
     </section>
 
@@ -1612,7 +1729,7 @@ tr.selected-row {{ background: var(--sky-soft); }}
     <section class="compliance-strip" aria-label="Compliance Readiness Controls">
       <div>
         <strong style="font-size:13px">Compliance Readiness Coverage</strong>
-        <div style="font-size:12px;color:var(--text-muted)">Controls mapped directly from evaluated Windows telemetry checks</div>
+        <div style="font-size:12px;color:var(--text-muted)">{safe_scope_html}</div>
       </div>
       <div id="cust-compliance-badges" class="tags-row"></div>
     </section>
@@ -1626,7 +1743,7 @@ tr.selected-row {{ background: var(--sky-soft); }}
   </footer>
 </main>
 
-<script>
+<script nonce="{safe_nonce_attr}">
 (function() {{
   const SESSION_TOKEN = {safe_token_js};
   const ISSUE_URL = {safe_issue_url_js};
@@ -1841,7 +1958,7 @@ tr.selected-row {{ background: var(--sky-soft); }}
       }}).join("");
 
       return (
-        '<tr class="clickable' + (isSel ? ' selected-row' : '') + '" onclick="selectFleetBundle(' + esc(JSON.stringify(b.id)) + ')">' +
+        '<tr class="clickable' + (isSel ? ' selected-row' : '') + '" data-fleet-id="' + esc(b.id) + '">' +
           '<td><div style="font-weight:700">' + esc(b.tenant || b.label) + '</div>' +
               '<div class="mono" style="font-size:11.5px;color:var(--text-muted);margin:2px 0 5px">' + esc(b.host || b.label) + '</div>' +
               '<div class="tags-row">' + liveTag + kindTag + '</div></td>' +
@@ -1879,7 +1996,7 @@ tr.selected-row {{ background: var(--sky-soft); }}
     const checkRows = [];
     const cwRows = [];
 
-    bundle.checks.forEach(function(chk) {{
+    bundle.checks.forEach(function(chk, idx) {{
       const isOpen = state.expandedCheckIds.has(chk.test_id);
       const v = String(chk.verdict || "INCONCLUSIVE").toUpperCase();
       const mitreBadges = (chk.mitre_techniques || []).map(function(t) {{
@@ -1894,7 +2011,7 @@ tr.selected-row {{ background: var(--sky-soft); }}
         : '';
 
       checkRows.push(
-        '<tr class="clickable" onclick="toggleCheckDrawer(' + esc(JSON.stringify(chk.test_id)) + ')">' +
+        '<tr class="clickable" data-check-id="' + esc(chk.test_id) + '">' +
           '<td><div class="mono" style="font-weight:800;color:var(--sky)">' + esc(chk.test_id) + '</div>' +
               '<div style="font-weight:600;margin-top:2px">' + esc(chk.title) + '</div></td>' +
           '<td>' + transHtml + verdictPillHtml(v) + '</td>' +
@@ -1912,7 +2029,7 @@ tr.selected-row {{ background: var(--sky-soft); }}
             '<div class="remed-box">' +
               '<div style="font-size:12px"><b>GPO / Registry Path:</b> <span class="mono" style="color:var(--text-sec)">' + esc(rem.gpo_path || "") + '</span></div>' +
               '<div class="cmd-block"><code class="mono">' + esc(rem.cmd || "") + '</code>' +
-              '<button type="button" class="btn-sm" onclick="copyText(event, ' + esc(JSON.stringify(rem.cmd || "")) + ', this)">Copy Fix</button></div>' +
+              '<button type="button" class="btn-sm" data-copy-idx="' + String(idx) + '">Copy Fix</button></div>' +
             '</div>';
         }} else if (v === "INCONCLUSIVE") {{
           drawerBody =
@@ -1922,12 +2039,12 @@ tr.selected-row {{ background: var(--sky-soft); }}
             '<div class="remed-box">' +
               '<div style="font-size:12.5px;color:var(--pass)"><b>Verified Clean:</b> ' + esc(rem.blocker || chk.rationale) + '</div>' +
               '<div class="cmd-block"><code class="mono">' + esc(rem.cmd || "") + '</code>' +
-              '<button type="button" class="btn-sm" onclick="copyText(event, ' + esc(JSON.stringify(rem.cmd || "")) + ', this)">Copy Query</button></div>' +
+              '<button type="button" class="btn-sm" data-copy-idx="' + String(idx) + '">Copy Query</button></div>' +
             '</div>';
         }}
 
         const bindBtn = chk.receipt_path
-          ? '<button type="button" class="btn-sm" onclick="bindCheckReceipt(event, ' + esc(JSON.stringify(chk.receipt_path)) + ', ' + esc(JSON.stringify(chk.public_key_path || "")) + ', ' + esc(JSON.stringify(chk.receipt_sha256 || "")) + ', ' + esc(JSON.stringify(chk.pubkey_fingerprint || "")) + ', ' + esc(JSON.stringify(chk.test_id)) + ')">Bind Receipt to Match Seal</button>'
+          ? '<button type="button" class="btn-sm" data-bind-idx="' + String(idx) + '">Bind Receipt to Match Seal</button>'
           : '';
 
         checkRows.push(
@@ -2061,6 +2178,16 @@ tr.selected-row {{ background: var(--sky-soft); }}
     }}
   }}
 
+  function sealPresentation(sigVerified, hasPubKey) {{
+    if (sigVerified === true) {{
+      return ["VALID · MATCHED", "valid"];
+    }}
+    if (hasPubKey) {{
+      return ["SIGNATURE INVALID", "rejected"];
+    }}
+    return ["UNVERIFIED (NO KEY)", "idle"];
+  }}
+
   function renderAll() {{
     const st = state.status;
     if (!st) return;
@@ -2078,14 +2205,15 @@ tr.selected-row {{ background: var(--sky-soft); }}
     if (active) {{
       state.selectedFleetId = active.id;
       const artName = active.primary_receipt_path ? active.primary_receipt_path.split(/[\\\\/]/).pop() : active.label;
+      const sealState = sealPresentation(active.signature_verified, Boolean(active.public_key_path));
       bindReceiptToSeal(
         active.primary_receipt_path,
         active.public_key_path,
         active.receipt_sha256,
         active.pubkey_fingerprint,
         artName,
-        "VALID · MATCHED",
-        "valid"
+        sealState[0],
+        sealState[1]
       );
     }} else {{
       bindReceiptToSeal("", "", "", "", "", "AWAITING RECEIPT", "idle");
@@ -2113,60 +2241,68 @@ tr.selected-row {{ background: var(--sky-soft); }}
     }}
   }}
 
-  window.setPerspective = function(view) {{
+  function setPerspective(view) {{
     state.perspective = view === "customer" ? "customer" : "mssp";
     document.getElementById("view-mssp").classList.toggle("active", state.perspective === "mssp");
     document.getElementById("view-customer").classList.toggle("active", state.perspective === "customer");
     document.getElementById("tab-mssp").setAttribute("aria-selected", String(state.perspective === "mssp"));
     document.getElementById("tab-customer").setAttribute("aria-selected", String(state.perspective === "customer"));
-  }};
+  }}
 
-  window.toggleTheme = function() {{
+  function toggleTheme() {{
     const root = document.documentElement;
     const next = root.getAttribute("data-theme") === "light" ? "dark" : "light";
     root.setAttribute("data-theme", next);
     document.getElementById("btn-theme").textContent = next === "light" ? "Obsidian Dark" : "Executive Light";
     try {{ localStorage.setItem("verimetry_cp_theme", next); }} catch (e) {{}}
-  }};
+  }}
 
-  window.onLabelsInput = function() {{
+  function onLabelsInput() {{
     state.mssp = document.getElementById("input-mssp").value.trim() || "SecValMSSP";
     state.client = document.getElementById("input-client").value.trim() || "Acme Corp";
     document.getElementById("portal-mssp").textContent = state.mssp;
     document.getElementById("portal-client").textContent = state.client;
-  }};
+  }}
 
-  window.syncLabels = async function() {{
+  async function syncLabels() {{
     try {{
       await apiPost("/api/labels", {{ mssp: state.mssp, client: state.client }});
     }} catch (e) {{}}
-  }};
+  }}
 
-  window.selectFleetBundle = function(id) {{
+  function selectFleetBundle(id) {{
     state.selectedFleetId = id;
     state.expandedCheckIds.clear();
     renderAll();
-  }};
+  }}
 
-  window.toggleCheckDrawer = function(testId) {{
+  function toggleCheckDrawer(testId) {{
     if (state.expandedCheckIds.has(testId)) state.expandedCheckIds.delete(testId);
     else state.expandedCheckIds.add(testId);
     renderChecksAndCrosswalk(getActiveBundle());
-  }};
+  }}
 
-  window.bindCheckReceipt = function(ev, recPath, pubPath, sha, fp, tid) {{
-    ev.stopPropagation();
-    const artName = recPath ? recPath.split(/[\\\\/]/).pop() : tid;
-    bindReceiptToSeal(recPath, pubPath, sha, fp, artName, "VALID · MATCHED", "valid");
+  function bindCheckReceipt(ev, chk) {{
+    if (ev && ev.stopPropagation) ev.stopPropagation();
+    const recPath = chk.receipt_path || "";
+    const pubPath = chk.public_key_path || "";
+    const artName = recPath ? recPath.split(/[\\\\/]/).pop() : chk.test_id;
+    const sealState = sealPresentation(chk.signature_verified, Boolean(pubPath));
+    bindReceiptToSeal(recPath, pubPath, chk.receipt_sha256 || "", chk.pubkey_fingerprint || "", artName, sealState[0], sealState[1]);
     document.getElementById("tamper-drawer").classList.add("open");
-    setStatus("Bound " + tid + " receipt to Cryptographic Match Seal.", "ok");
-  }};
+    setStatus(
+      chk.signature_verified
+        ? ("Bound verified " + chk.test_id + " receipt to Cryptographic Match Seal.")
+        : ("Bound " + chk.test_id + " receipt — WARNING: signature unverified/invalid."),
+      chk.signature_verified ? "ok" : "err"
+    );
+  }}
 
-  window.toggleTamperDrawer = function() {{
+  function toggleTamperDrawer() {{
     document.getElementById("tamper-drawer").classList.toggle("open");
-  }};
+  }}
 
-  window.runAssess = async function(slot) {{
+  async function runAssess(slot) {{
     if (state.busy) return;
     setBusy(true);
     setStatus("Running strictly read-only telemetry assessment and signing DSSE v1 Ed25519 receipts…");
@@ -2187,9 +2323,9 @@ tr.selected-row {{ background: var(--sky-soft); }}
     }} finally {{
       setBusy(false);
     }}
-  }};
+  }}
 
-  window.runCompare = async function() {{
+  async function runCompare() {{
     if (state.busy) return;
     setBusy(true);
     setStatus("Verifying baseline & elevated receipts and signing DSSE comparison delta…");
@@ -2206,9 +2342,9 @@ tr.selected-row {{ background: var(--sky-soft); }}
     }} finally {{
       setBusy(false);
     }}
-  }};
+  }}
 
-  window.relaunchElevated = async function() {{
+  async function relaunchElevated() {{
     if (state.busy) return;
     setBusy(true);
     setStatus("Requesting Windows UAC elevation…");
@@ -2223,9 +2359,9 @@ tr.selected-row {{ background: var(--sky-soft); }}
     }} finally {{
       setBusy(false);
     }}
-  }};
+  }}
 
-  window.runVerifyApi = async function(tamperOneByte) {{
+  async function runVerifyApi(tamperOneByte) {{
     const sel = document.getElementById("tamper-receipt-select");
     const recPath = (sel && sel.value) || state.boundReceiptPath;
     if (!recPath) {{
@@ -2289,9 +2425,9 @@ tr.selected-row {{ background: var(--sky-soft); }}
       out.className = "tamper-result rejected";
       out.textContent = "Verification error: " + err.message;
     }}
-  }};
+  }}
 
-  window.copyText = function(ev, text, btn) {{
+  function copyText(ev, text, btn) {{
     if (ev && ev.stopPropagation) ev.stopPropagation();
     const done = function() {{
       if (!btn) return;
@@ -2310,17 +2446,17 @@ tr.selected-row {{ background: var(--sky-soft); }}
       document.body.removeChild(ta);
       done();
     }}
-  }};
+  }}
 
-  window.copyVerifyCli = function() {{
+  function copyVerifyCli() {{
     const rec = state.boundReceiptPath || ".\\\\evidence\\\\receipt-etw-integrity.json";
     const pub = state.boundPubPath || ".\\\\verimetry-key.pub.pem";
     const cmd = 'python -m verimetry verify --receipt "' + rec + '" --public "' + pub + '" # SHA-256: ' + (state.boundSha || "");
     copyText(null, cmd, document.getElementById("btn-copy-verify-cli"));
     setStatus("Copied offline verification CLI command.", "ok");
-  }};
+  }}
 
-  window.copyIssueSummary = async function() {{
+  async function copyIssueSummary() {{
     try {{
       const res = await apiPost("/api/issue-summary", {{}});
       copyText(null, res.summary || "", document.getElementById("btn-issue-copy"));
@@ -2328,11 +2464,55 @@ tr.selected-row {{ background: var(--sky-soft); }}
     }} catch (err) {{
       setStatus("Unable to generate Issue #1 summary: " + err.message, "err");
     }}
-  }};
+  }}
 
-  window.exportExecutivePdf = function() {{
+  function exportExecutivePdf() {{
     window.print();
-  }};
+  }}
+
+  document.getElementById("tab-mssp").addEventListener("click", function() {{ setPerspective("mssp"); }});
+  document.getElementById("tab-customer").addEventListener("click", function() {{ setPerspective("customer"); }});
+  document.getElementById("btn-issue-copy").addEventListener("click", copyIssueSummary);
+  document.getElementById("btn-theme").addEventListener("click", toggleTheme);
+  document.getElementById("btn-toggle-tamper").addEventListener("click", toggleTamperDrawer);
+  document.getElementById("btn-copy-verify-cli").addEventListener("click", copyVerifyCli);
+  document.getElementById("btn-verify-intact").addEventListener("click", function() {{ runVerifyApi(false); }});
+  document.getElementById("btn-verify-tamper").addEventListener("click", function() {{ runVerifyApi(true); }});
+  document.getElementById("input-mssp").addEventListener("input", onLabelsInput);
+  document.getElementById("input-mssp").addEventListener("change", syncLabels);
+  document.getElementById("input-client").addEventListener("input", onLabelsInput);
+  document.getElementById("input-client").addEventListener("change", syncLabels);
+  document.getElementById("btn-run-assess").addEventListener("click", function() {{ runAssess("auto"); }});
+  document.getElementById("btn-relaunch-uac").addEventListener("click", relaunchElevated);
+  document.getElementById("btn-compare").addEventListener("click", runCompare);
+  document.getElementById("btn-save-tenant").addEventListener("click", function() {{ runAssess("tenant"); }});
+  document.getElementById("btn-export-pdf").addEventListener("click", exportExecutivePdf);
+
+  document.getElementById("fleet-container").addEventListener("click", function(ev) {{
+    const row = ev.target && ev.target.closest ? ev.target.closest("tr[data-fleet-id]") : null;
+    if (row) selectFleetBundle(row.getAttribute("data-fleet-id"));
+  }});
+
+  document.getElementById("checks-container").addEventListener("click", function(ev) {{
+    const target = ev.target;
+    if (!target || !target.closest) return;
+    const bundle = getActiveBundle();
+    const checks = (bundle && bundle.checks) || [];
+    const copyBtn = target.closest("button[data-copy-idx]");
+    if (copyBtn) {{
+      const chk = checks[Number(copyBtn.getAttribute("data-copy-idx"))];
+      if (chk) copyText(ev, (chk.remediation && chk.remediation.cmd) || "", copyBtn);
+      return;
+    }}
+    const bindBtn = target.closest("button[data-bind-idx]");
+    if (bindBtn) {{
+      const chk = checks[Number(bindBtn.getAttribute("data-bind-idx"))];
+      if (chk) bindCheckReceipt(ev, chk);
+      return;
+    }}
+    const row = target.closest("tr[data-check-id]");
+    if (row) toggleCheckDrawer(row.getAttribute("data-check-id"));
+  }});
 
   try {{
     const saved = localStorage.getItem("verimetry_cp_theme");
@@ -2437,25 +2617,51 @@ class _ControlPlaneHandler(BaseHTTPRequestHandler):
         self._send_bytes(status, body, "application/json; charset=utf-8")
 
     def _check_localhost_host(self) -> bool:
-        if not _is_valid_localhost_host(self.headers.get("Host"), self.server.port):
+        hosts = self.headers.get_all("Host") or []
+        if len(hosts) != 1 or not _is_valid_localhost_host(hosts[0], self.server.port):
             self._send_json(
                 HTTPStatus.FORBIDDEN,
-                {"ok": False, "error": "Forbidden: non-localhost Host header rejected"},
+                {"ok": False, "error": "Forbidden: non-localhost or invalid Host header rejected"},
             )
             return False
+        return True
+
+    def _check_origin_headers(self, *, require_same_origin_fetch: bool = False) -> bool:
+        origins = self.headers.get_all("Origin") or []
+        if len(origins) > 1 or (len(origins) == 1 and not _is_valid_localhost_origin(origins[0], self.server.port)):
+            self._send_json(
+                HTTPStatus.FORBIDDEN,
+                {"ok": False, "error": "Forbidden: cross-origin or invalid Origin header rejected"},
+            )
+            return False
+        if require_same_origin_fetch:
+            fetch_sites = self.headers.get_all("Sec-Fetch-Site") or []
+            if len(fetch_sites) > 1 or (len(fetch_sites) == 1 and not _is_valid_fetch_site(fetch_sites[0])):
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"ok": False, "error": "Forbidden: cross-site Sec-Fetch-Site header rejected"},
+                )
+                return False
         return True
 
     def _check_post_auth(self) -> bool:
         if not self._check_localhost_host():
             return False
-        if not _is_valid_localhost_origin(self.headers.get("Origin"), self.server.port):
+        if not self._check_origin_headers(require_same_origin_fetch=True):
+            return False
+        referers = self.headers.get_all("Referer") or []
+        if len(referers) > 1 or (len(referers) == 1 and not _is_valid_localhost_referer(referers[0], self.server.port)):
             self._send_json(
                 HTTPStatus.FORBIDDEN,
-                {"ok": False, "error": "Forbidden: cross-origin POST rejected"},
+                {"ok": False, "error": "Forbidden: cross-origin Referer header rejected"},
             )
             return False
-        provided = self.headers.get("X-Verimetry-Token") or ""
-        if not provided or not secrets.compare_digest(provided, self.server.token):
+        tokens = self.headers.get_all("X-Verimetry-Token") or []
+        provided = tokens[0] if len(tokens) == 1 else ""
+        if len(tokens) != 1 or not hmac.compare_digest(
+            provided.encode("utf-8"),
+            self.server.token.encode("utf-8"),
+        ):
             self._send_json(
                 HTTPStatus.FORBIDDEN,
                 {"ok": False, "error": "Forbidden: missing or invalid X-Verimetry-Token"},
@@ -2464,14 +2670,23 @@ class _ControlPlaneHandler(BaseHTTPRequestHandler):
         return True
 
     def _read_json_body(self) -> tuple[bool, dict[str, Any]]:
-        cl_raw = self.headers.get("Content-Length")
-        if not cl_raw:
+        if self.headers.get_all("Transfer-Encoding"):
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"ok": False, "error": "Transfer-Encoding is not supported"},
+            )
+            return False, {}
+        cl_headers = self.headers.get_all("Content-Length") or []
+        if len(cl_headers) > 1:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Duplicate Content-Length header"})
+            return False, {}
+        if not cl_headers:
             return True, {}
-        try:
-            length = int(cl_raw)
-        except ValueError:
+        cl_raw = cl_headers[0].strip()
+        if not cl_raw.isascii() or not cl_raw.isdigit():
             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Invalid Content-Length header"})
             return False, {}
+        length = int(cl_raw)
         if length < 0 or length > _MAX_BODY_BYTES:
             self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"ok": False, "error": "Request body too large"})
             return False, {}
@@ -2492,20 +2707,26 @@ class _ControlPlaneHandler(BaseHTTPRequestHandler):
         if not self._check_localhost_host():
             return
         path = urlsplit(self.path).path
+        if not self._check_origin_headers(require_same_origin_fetch=path.startswith("/api/")):
+            return
         if path in ("/", "/index.html"):
+            script_nonce = secrets.token_urlsafe(16)
             html = render_control_plane_html(
                 session_token=self.server.token,
                 initial_mssp=self.server.mssp_label,
                 initial_client=self.server.client_label,
                 version=__version__,
+                script_nonce=script_nonce,
             )
             csp = (
                 "default-src 'none'; "
                 "style-src 'unsafe-inline'; "
-                "script-src 'unsafe-inline'; "
+                f"script-src 'nonce-{script_nonce}'; "
                 "img-src data:; "
                 "connect-src 'self'; "
                 "base-uri 'none'; "
+                "form-action 'none'; "
+                "object-src 'none'; "
                 "frame-ancestors 'none'"
             )
             self._send_bytes(
@@ -2597,6 +2818,29 @@ class _ControlPlaneHandler(BaseHTTPRequestHandler):
                 return
             use_live = (platform.system() == "Windows") if mode_req == "auto" else (mode_req == "live")
 
+            suite_req = str(body.get("suite") or "internals").strip().lower()
+            if suite_req not in ("internals", "t1685", "classic"):
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"ok": False, "error": "suite must be 'internals', 't1685', or 'classic'"},
+                )
+                return
+
+            raw_checks = body.get("checks")
+            selected_checks: str | list[str] | None = None
+            if raw_checks is not None:
+                if isinstance(raw_checks, str):
+                    selected_checks = raw_checks.strip() or None
+                elif isinstance(raw_checks, list) and all(isinstance(x, str) for x in raw_checks):
+                    cleaned = [x.strip() for x in raw_checks if x.strip()]
+                    selected_checks = cleaned or None
+                else:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"ok": False, "error": "checks must be a string or list of strings"},
+                    )
+                    return
+
             try:
                 window = int(body.get("window", 4))
             except (TypeError, ValueError):
@@ -2659,7 +2903,8 @@ class _ControlPlaneHandler(BaseHTTPRequestHandler):
                     key=key_to_use,
                     live=use_live,
                     window=window,
-                    suite="internals",
+                    checks=selected_checks,
+                    suite=suite_req,
                     persona="both",
                     client=client,
                 )
@@ -2672,7 +2917,8 @@ class _ControlPlaneHandler(BaseHTTPRequestHandler):
                     key=None,
                     live=use_live,
                     window=window,
-                    suite="internals",
+                    checks=selected_checks,
+                    suite=suite_req,
                     persona="both",
                     client=client,
                 )
@@ -2720,13 +2966,23 @@ class _ControlPlaneHandler(BaseHTTPRequestHandler):
             raw_before = body.get("before_dir") or body.get("before")
             raw_after = body.get("after_dir") or body.get("after")
             if raw_before:
-                bp = Path(str(raw_before))
-                before_path = bp.resolve() if bp.is_absolute() else (self.server.workdir / bp).resolve()
+                before_path = _resolve_within_workdir(raw_before, self.server.workdir)
+                if before_path is None:
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN,
+                        {"ok": False, "error": "Forbidden: before_dir must remain inside workspace"},
+                    )
+                    return
             else:
                 before_path = self.server.workdir / "evidence"
             if raw_after:
-                ap = Path(str(raw_after))
-                after_path = ap.resolve() if ap.is_absolute() else (self.server.workdir / ap).resolve()
+                after_path = _resolve_within_workdir(raw_after, self.server.workdir)
+                if after_path is None:
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN,
+                        {"ok": False, "error": "Forbidden: after_dir must remain inside workspace"},
+                    )
+                    return
             else:
                 after_path = self.server.workdir / "evidence-elevated"
 
@@ -2826,14 +3082,27 @@ class _ControlPlaneHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "receipt_path is required"})
             return
 
-        rec_path = Path(str(raw_receipt))
-        if not rec_path.is_absolute():
-            rec_path = (self.server.workdir / rec_path).resolve()
+        rec_path = _resolve_within_workdir(raw_receipt, self.server.workdir)
+        if rec_path is None:
+            self._send_json(
+                HTTPStatus.FORBIDDEN,
+                {"ok": False, "error": "Forbidden: receipt_path must remain inside workspace"},
+            )
+            return
         if not rec_path.exists() or not rec_path.is_file() or rec_path.suffix.lower() != ".json":
             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Receipt JSON file not found: {rec_path}"})
             return
+        if rec_path.stat().st_size > _MAX_RECEIPT_FILE_BYTES:
+            self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"ok": False, "error": "Receipt file too large"})
+            return
 
         explicit_pub = body.get("public_key_path") or body.get("public_path") or body.get("public")
+        if explicit_pub and _resolve_within_workdir(explicit_pub, self.server.workdir) is None:
+            self._send_json(
+                HTTPStatus.FORBIDDEN,
+                {"ok": False, "error": "Forbidden: public_key_path must remain inside workspace"},
+            )
+            return
         pub_path = _resolve_receipt_public_key(rec_path, self.server.workdir, explicit_pub=explicit_pub)
         if pub_path is None:
             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Matching Ed25519 .pub.pem public key not found"})

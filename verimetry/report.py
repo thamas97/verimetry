@@ -11,7 +11,9 @@ from .core import TEST_SPECS, sanitize_client_label
 from .mappings import (
     CHECK_MAPPINGS,
     COMPARISON_DRIFT_CONTEXT,
+    COMPLIANCE_SCOPE_NOTE,
     INVENTORY_SECTION_MAPPINGS,
+    MITRE_TECHNIQUE_ID_RE,
     TECHNIQUE_NAME_INDEX,
     compact_compliance_pills,
 )
@@ -848,13 +850,13 @@ def _extract_mitre_entries(mitre_value: Any) -> list[tuple[str, str]]:
         if isinstance(item, Mapping):
             tid = str(item.get("id", "")).strip().upper()
             name = str(item.get("name", "")).strip() or TECHNIQUE_NAME_INDEX.get(tid, "")
-            if tid and tid not in seen:
+            if tid and MITRE_TECHNIQUE_ID_RE.match(tid) and tid not in seen:
                 seen.add(tid)
                 entries.append((tid, name))
         elif hasattr(item, "id"):
             tid = str(getattr(item, "id", "")).strip().upper()
             name = str(getattr(item, "name", "")).strip() or TECHNIQUE_NAME_INDEX.get(tid, "")
-            if tid and tid not in seen:
+            if tid and MITRE_TECHNIQUE_ID_RE.match(tid) and tid not in seen:
                 seen.add(tid)
                 entries.append((tid, name))
         else:
@@ -1390,8 +1392,10 @@ def build_report(packages, output, persona="both", client=None):
 
     for p in packages:
         r, payload_sha, keyid, payload_type = extract_unverified_receipt(p)
-        verdict = r["verdict"]
-        counts[verdict] = counts.get(verdict, 0) + 1
+        verdict_raw = str(r.get("verdict") or "INCONCLUSIVE").strip().upper()
+        verdict_cls = verdict_raw.lower() if verdict_raw in ("PASS", "FAIL", "INCONCLUSIVE") else "inconclusive"
+        verdict = escape(verdict_raw)
+        counts[verdict_raw] = counts.get(verdict_raw, 0) + 1
         target_meta = r.get("target") or {}
         target_raw = target_meta.get("host", "Local Host")
         if resolved_client is None and target_meta.get("client"):
@@ -1444,7 +1448,7 @@ def build_report(packages, output, persona="both", client=None):
             {
                 "test_id": test_id_raw,
                 "title": title_raw,
-                "verdict": verdict,
+                "verdict": verdict_raw,
                 "tactic": tactic,
                 "mitre": mitre_src,
                 "pci_dss_refs": pci_refs,
@@ -1456,20 +1460,20 @@ def build_report(packages, output, persona="both", client=None):
         cust_comp_html = render_compliance_badges(compact_compliance_pills(comp_refs))
         host_line = f'<div class="mono" style="font-size:12px;color:var(--text-dim)">Host: {target}</div>' if test.get("title") else ""
 
-        pb = _check_playbook(test_id_raw, verdict, r.get("rationale", ""))
+        pb = _check_playbook(test_id_raw, verdict_raw, r.get("rationale", ""))
         biz_headline = escape(pb["headline"])
         biz_customer = escape(pb["customer"])
         mssp_blocker = escape(pb["blocker"])
-        guidance_html = render_mssp_guidance_block(test_id_raw, verdict, fallback_cmd=pb["cmd"])
+        guidance_html = render_mssp_guidance_block(test_id_raw, verdict_raw, fallback_cmd=pb["cmd"])
         raw_obs_json = escape(json.dumps(r.get("observation", {}), indent=2, ensure_ascii=False))
 
         customer_cards.append(
-            f'<article class="card {verdict.lower()}">'
+            f'<article class="card {verdict_cls}">'
             f'<div class="eyebrow"><span>{mode}</span> · <span>{test_id}</span>{badge}</div>'
             f'<h2>{title}</h2>'
             f'{host_line}'
             f'<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">'
-            f'<span class="pill {verdict.lower()}"><strong>{verdict}</strong></span>'
+            f'<span class="pill {verdict_cls}"><strong>{verdict}</strong></span>'
             f'{cust_comp_html}'
             f'</div>'
             f'<div class="biz-headline">{biz_headline}</div>'
@@ -1487,7 +1491,7 @@ def build_report(packages, output, persona="both", client=None):
             f'<div style="font-size:12px;color:var(--text-dim)">Rule: <code class="mono">{rule_ver}</code> · Host: {target}</div>'
             f'<div style="margin-top:6px">{render_mitre_badges(mitre_src) if mitre_src else ""}</div>'
             f'{comp_row_html}</td>'
-            f'<td><span class="pill {verdict.lower()}"><strong>{verdict}</strong></span>'
+            f'<td><span class="pill {verdict_cls}"><strong>{verdict}</strong></span>'
             f'<div style="font-size:13px;margin:8px 0;color:var(--text)">{rationale}</div>'
             f'<div class="mono" style="font-size:11px;color:var(--text-dim)">Codes: {reason_codes_str}<br>Receipt: {recid}<br>SHA-256: {sha_short}…<br>Signer: {fp_short}…</div></td>'
             f'<td><div style="font-size:13px;color:var(--text)"><b>Root-Cause / Gate Evaluation:</b> {mssp_blocker}</div>'
@@ -1560,7 +1564,7 @@ def build_report(packages, output, persona="both", client=None):
       <div class="spark-seg inconclusive" style="width:{inc_pct}%"></div>
     </div>
     <div class="trust-meta">
-      <span class="sig-badge">&#10003; Ed25519 Verified Offline</span>
+      <span class="sig-badge">DSSE v1 Ed25519 Signed — Verify Offline via CLI</span>
       {client_chip}
       <span class="meta-chip"><b>Host:</b> <span class="mono">{host_summary}</span></span>
       <span class="meta-chip"><b>Assessed (UTC):</b> <span class="mono">{ts_summary}</span></span>
@@ -1620,7 +1624,7 @@ def build_report(packages, output, persona="both", client=None):
     {crosswalk_html}
   </section>
 
-  <div class="notice"><b>Verification boundary</b><p style="margin:6px 0 0">Every result is limited to the recorded test conditions. A signature protects receipt integrity, not sensor independence. Synthetic observations are clearly marked and must not be presented as live host evidence. Independently verify exported JSON with the separately distributed trusted public key.</p></div>
+  <div class="notice"><b>Verification &amp; compliance scope boundary</b><p style="margin:6px 0 0">{escape(COMPLIANCE_SCOPE_NOTE)} Every result is limited to the recorded test conditions. A signature protects receipt integrity, not sensor independence. Synthetic observations are clearly marked and must not be presented as live host evidence. Independently verify exported JSON with the separately distributed trusted public key.</p></div>
   <footer class="report-footer">
     <span>Local-only output · Zero external assets · Air-gapped ready · Verimetry {__version__} (Apache-2.0)</span>
     <span class="mono footer-crypto">Ed25519 Public Key Fingerprint: {escape(first_fp or 'n/a')} · Receipt SHA-256: {escape(first_sha or 'unsigned')}</span>
@@ -1883,7 +1887,9 @@ def build_comparison_report(signed_package, output, persona="both", client=None)
     target_meta = receipt.get("target") or {}
     resolved_client = sanitize_client_label(client) or sanitize_client_label(target_meta.get("client"))
 
-    overall_verdict = escape(str(receipt.get("verdict", "INCONCLUSIVE")))
+    overall_verdict_raw = str(receipt.get("verdict", "INCONCLUSIVE")).strip().upper()
+    overall_verdict_cls = overall_verdict_raw.lower() if overall_verdict_raw in ("PASS", "FAIL", "INCONCLUSIVE") else "inconclusive"
+    overall_verdict = escape(overall_verdict_raw)
     overall_rationale = escape(str(receipt.get("rationale", "")))
     host = escape(str(target_meta.get("host", "Unknown")))
     before_dir = escape(str(obs.get("before_directory", "before")))
@@ -1920,6 +1926,9 @@ def build_comparison_report(signed_package, output, persona="both", client=None)
     drift_class = "fail" if drift_flag else "pass"
 
     elapsed_human = escape(str(metrics.get("elapsed_human", "n/a")))
+    elapsed_seconds_html = escape(str(metrics.get("elapsed_seconds", "n/a")))
+    before_pass_html = escape(str(metrics.get("before_pass_count", 0)))
+    after_pass_html = escape(str(metrics.get("after_pass_count", 0)))
     b_ts = escape(str(metrics.get("before_timestamp") or "n/a"))
     a_ts = escape(str(metrics.get("after_timestamp") or "n/a"))
 
@@ -1968,8 +1977,11 @@ def build_comparison_report(signed_package, output, persona="both", client=None)
         comp_html = render_compliance_badges(comp_refs)
         comp_row_html = f'<div style="margin-top:4px">{comp_html}</div>' if comp_html else ""
         cust_comp_html = render_compliance_badges(compact_compliance_pills(comp_refs))
-        bv = escape(str(item.get("before_verdict", "")))
-        av_raw = str(item.get("after_verdict", "INCONCLUSIVE"))
+        bv_raw = str(item.get("before_verdict", "")).strip().upper()
+        bv_cls = bv_raw.lower() if bv_raw in ("PASS", "FAIL", "INCONCLUSIVE") else "inconclusive"
+        bv = escape(bv_raw)
+        av_raw = str(item.get("after_verdict", "INCONCLUSIVE")).strip().upper()
+        av_cls = av_raw.lower() if av_raw in ("PASS", "FAIL", "INCONCLUSIVE") else "inconclusive"
         av = escape(av_raw)
         crosswalk_rows.append(
             {
@@ -1998,12 +2010,12 @@ def build_comparison_report(signed_package, output, persona="both", client=None)
         guidance_html = render_mssp_guidance_block(tid_raw, av_raw, fallback_cmd=pb["cmd"])
 
         customer_cards.append(
-            f'<article class="card {av_raw.lower()}">'
+            f'<article class="card {av_cls}">'
             f'<div class="eyebrow"><span>{tid}</span> · {mitre_html}</div>'
             f'<h2>{title}</h2>'
             f'<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">'
-            f'<span class="pill {bv.lower()}">{bv}</span> <span style="color:var(--text-dim)">&rarr;</span> '
-            f'<span class="pill {av.lower()}"><strong>{av}</strong></span>'
+            f'<span class="pill {bv_cls}">{bv}</span> <span style="color:var(--text-dim)">&rarr;</span> '
+            f'<span class="pill {av_cls}"><strong>{av}</strong></span>'
             f'<span class="tbadge {cls_style}" style="margin:0">{cls_text}</span>'
             f'{cust_comp_html}'
             f'</div>'
@@ -2021,10 +2033,10 @@ def build_comparison_report(signed_package, output, persona="both", client=None)
             f'<div style="font-weight:700;margin:4px 0">{title}</div>'
             f'<div style="margin-top:6px">{mitre_html}</div>'
             f'{comp_row_html}</td>'
-            f'<td><span class="pill {bv.lower()}">{bv}</span>'
+            f'<td><span class="pill {bv_cls}">{bv}</span>'
             f'<div style="font-size:12.5px;color:var(--text-muted);margin:8px 0">{b_rat}</div>'
             f'<div class="mono" style="font-size:11px;color:var(--text-dim)">SHA-256: {b_sha}…</div></td>'
-            f'<td><span class="pill {av.lower()}">{av}</span>'
+            f'<td><span class="pill {av_cls}">{av}</span>'
             f'<div style="font-size:12.5px;color:var(--text-muted);margin:8px 0">{a_rat}</div>'
             f'<div class="mono" style="font-size:11px;color:var(--text-dim)">SHA-256: {a_sha}…</div></td>'
             f'<td><span class="tbadge {cls_style}">{cls_text}</span>'
@@ -2088,7 +2100,7 @@ def build_comparison_report(signed_package, output, persona="both", client=None)
       <div class="score-box">
         <div class="score-lbl">Verified Telemetry Coverage</div>
         <div class="score-num" style="color:var(--pass)">{b_cov_str} &rarr; {a_cov_str}</div>
-        <div class="mono" style="font-size:12px;color:var(--text-muted)">Delta Verdict: <span class="pill {overall_verdict.lower()}">{overall_verdict}</span></div>
+        <div class="mono" style="font-size:12px;color:var(--text-muted)">Delta Verdict: <span class="pill {overall_verdict_cls}">{overall_verdict}</span></div>
         {hero_comp_html}
       </div>
     </div>
@@ -2098,7 +2110,7 @@ def build_comparison_report(signed_package, output, persona="both", client=None)
       <div class="spark-seg inconclusive" style="width:{inc_after_pct}%"></div>
     </div>
     <div class="trust-meta">
-      <span class="sig-badge">&#10003; DSSE Ed25519 Verified Offline</span>
+      <span class="sig-badge">DSSE v1 Ed25519 Signed Delta — Verify Offline via CLI</span>
       {client_chip}
       <span class="meta-chip"><b>Host:</b> <span class="mono">{host}</span></span>
       <span class="meta-chip"><b>Before:</b> <span class="mono">{before_dir} ({b_ts})</span></span>
@@ -2113,7 +2125,7 @@ def build_comparison_report(signed_package, output, persona="both", client=None)
       <div class="k-lbl">1. Verified Telemetry Coverage</div>
       <div class="k-val">{b_cov_str} &rarr; {a_cov_str}</div>
       <div class="mini-bar"><div class="mini-bar-fill" style="width:{a_cov_bar}%"></div></div>
-      <div class="k-sub">{metrics.get('before_pass_count', 0)}/{total} &rarr; {metrics.get('after_pass_count', 0)}/{total} PASS ({d_cov_str})</div>
+      <div class="k-sub">{before_pass_html}/{total} &rarr; {after_pass_html}/{total} PASS ({d_cov_str})</div>
     </article>
     <article class="kpi-card">
       <div class="k-lbl">2. INCONCLUSIVE Burn-Down</div>
@@ -2135,7 +2147,7 @@ def build_comparison_report(signed_package, output, persona="both", client=None)
     <article class="kpi-card">
       <div class="k-lbl">5. Elapsed Time (&Delta;t)</div>
       <div class="k-val">{elapsed_human}</div>
-      <div class="k-sub">{metrics.get('elapsed_seconds', 'n/a')}s between baseline and follow-up</div>
+      <div class="k-sub">{elapsed_seconds_html}s between baseline and follow-up</div>
     </article>
   </section>
 
@@ -2173,8 +2185,8 @@ def build_comparison_report(signed_package, output, persona="both", client=None)
   </section>
 
   <div class="notice">
-    <b>Cryptographic Verification Boundary</b>
-    <p style="margin:6px 0 0">Every input DSSE receipt in <code class="mono">{before_dir}</code> and <code class="mono">{after_dir}</code> was independently verified (DSSE PAE Ed25519 signature, duplicate-key &amp; no-float guard, and deterministic verdict/reason_codes recomputation) before computing these metrics. Comparison Receipt ID: <code class="mono">{rec_id}</code> · Payload SHA-256: <code class="mono">{rec_sha}</code> · Signer KeyID: <code class="mono">{signer_fp}</code>.</p>
+    <b>Cryptographic Verification &amp; Compliance Scope Boundary</b>
+    <p style="margin:6px 0 0">{escape(COMPLIANCE_SCOPE_NOTE)} Every input DSSE receipt in <code class="mono">{before_dir}</code> and <code class="mono">{after_dir}</code> was independently verified (DSSE PAE Ed25519 signature, duplicate-key &amp; no-float guard, and deterministic verdict/reason_codes recomputation) before computing these metrics. Comparison Receipt ID: <code class="mono">{rec_id}</code> · Payload SHA-256: <code class="mono">{rec_sha}</code> · Signer KeyID: <code class="mono">{signer_fp}</code>.</p>
   </div>
 
   <footer class="report-footer">
