@@ -1,0 +1,3 @@
+# Keep the Apache-2.0 text byte-stable. GitHub's license detector hashes the
+# git blob. eol=lf stops a Windows checkout from rewriting LICENSE to CRLF.
+LICENSE text eol=lf

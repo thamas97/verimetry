@@ -179,6 +179,8 @@ def test_windows_checks_require_windows(monkeypatch):
 
 
 def test_read_audit_subcategory_parses_numeric_and_inclusion_and_denied(monkeypatch):
+    # This test covers the auditpol CSV fallback. On a Windows runner the
+    # advapi32 path returns the host's real policy and would skip the mock.
     monkeypatch.setattr(windows, "_query_audit_subcategory_win32", lambda guid, label="": None)
     csv_numeric = (
         "\nMachine Name,Policy Target,Subcategory,Subcategory GUID,Inclusion Setting,Exclusion Setting,Setting Value\n"
@@ -222,16 +224,31 @@ def test_mocked_windows_runners_all_five(monkeypatch):
     )
     monkeypatch.setattr(windows, "read_audit_subcategory", lambda guid, label="": ("enabled", f"{label} enabled"))
 
+    loss_zero = (
+        "Logger Name: EventLog-System\n"
+        "Events Lost:             0\n"
+        "Log Buffers Lost:        0\n"
+        "Real Time Buffers Lost:  0\n"
+    )
     responses = iter([
         # Check 1: ETW query, emit marker, read Application log
-        ({"status": "ok", "method": "Get-EtwTraceSession", "total_sessions": 20, "eventlog_system": True, "diagtrack_listener": True}, "ok"),
+        ({
+            "status": "ok",
+            "method": "Get-EtwTraceSession",
+            "total_sessions": 20,
+            "eventlog_system": True,
+            "diagtrack_listener": True,
+            "loss_eventlog_text": loss_zero,
+            "loss_diagtrack_text": loss_zero,
+        }, "ok"),
         ({"emitted": True, "method": "WScript.Shell.LogEvent"}, "ok"),
         ({"status": "ok", "events_scanned": 5, "truncated": False, "match": {"record_id": 101, "event_id": 4, "provider": "WSH"}}, "ok"),
-        # Check 2: Kernel/PPL/HVCI
+        # Check 2: Kernel/PPL/HVCI (WMI plus HVCI registry corroboration)
         ({
             "device_guard": {"status": "ok", "vbs_status": 2, "configured": [1, 2], "running": [1, 2]},
             "lsa": {"status": "ok", "run_as_ppl": 1, "run_as_ppl_boot": 1},
             "code_integrity": {"status": "ok", "enabled": True, "readable": True, "record_count": 42, "events_sampled": 5},
+            "hvci_registry": {"status": "ok", "enabled": 1, "value_present": True},
         }, "ok"),
         # Check 3: XProc handle Security log query
         ({"status": "ok", "events_scanned": 12, "truncated": False, "handle_match": {"record_id": 202, "event_id": 4656}, "proc_match": {"record_id": 201, "event_id": 4688}}, "ok"),
@@ -248,9 +265,17 @@ def test_mocked_windows_runners_all_five(monkeypatch):
             "wmi_activity": {"status": "ok", "enabled": True, "readable": True, "events_scanned": 3, "truncated": False, "record_count": 150},
         }, "ok"),
     ])
-    monkeypatch.setattr(windows, "_run_ps_json", lambda script, timeout=35: next(responses))
+    def _fake_ps(script, timeout=35):
+        payload, status = next(responses)
+        if isinstance(payload, dict) and isinstance(payload.get("match"), dict):
+            from datetime import datetime, timezone
+            payload["match"]["event_time"] = datetime.now(timezone.utc).isoformat()
+            payload["matches"] = [payload["match"]]
+        return payload, status
 
-    results = windows.run_all_internals_checks(window_seconds=1)
+    monkeypatch.setattr(windows, "_run_ps_json", _fake_ps)
+
+    results = windows.run_all_internals_checks(window_seconds=1, selected=list(WINDOWS_INTERNALS_CHECK_IDS))
     assert len(results) == 5
     for slug, test_id, obs in results:
         verdict, rationale = decide(obs, test_id=test_id)
@@ -555,11 +580,11 @@ def test_compare_rejects_tampered_receipt_or_untrusted_public_key(tmp_path):
 def test_mitre_attack_links_across_all_three_reports(tmp_path):
     from verimetry.report import mitre_url, render_mitre_badges
 
-    assert mitre_url("T1562.006") == "https://attack.mitre.org/techniques/T1562/006/"
-    assert mitre_url("T1068") == "https://attack.mitre.org/techniques/T1068/"
-    badges_html = render_mitre_badges("T1068 / T1562.001")
-    assert 'href="https://attack.mitre.org/techniques/T1068/"' in badges_html
-    assert 'href="https://attack.mitre.org/techniques/T1562/001/"' in badges_html
+    assert mitre_url("T1685") == "https://attack.mitre.org/techniques/T1685/"
+    assert mitre_url("T1686.003") == "https://attack.mitre.org/techniques/T1686/003/"
+    badges_html = render_mitre_badges("T1106 / T1055")
+    assert 'href="https://attack.mitre.org/techniques/T1106/"' in badges_html
+    assert 'href="https://attack.mitre.org/techniques/T1055/"' in badges_html
     assert 'target="_blank" rel="noopener noreferrer"' in badges_html
 
     # 1. report.html (via demo --suite internals)
@@ -567,13 +592,13 @@ def test_mitre_attack_links_across_all_three_reports(tmp_path):
     cli.main(["demo", "--suite", "internals", "--out", str(demo_dir)])
     report_html = (demo_dir / "report.html").read_text(encoding="utf-8")
     for expected_url in (
-        "https://attack.mitre.org/techniques/T1562/006/",
-        "https://attack.mitre.org/techniques/T1068/",
-        "https://attack.mitre.org/techniques/T1562/001/",
+        "https://attack.mitre.org/techniques/T1685/",
+        "https://attack.mitre.org/techniques/T1553/006/",
         "https://attack.mitre.org/techniques/T1106/",
         "https://attack.mitre.org/techniques/T1055/",
         "https://attack.mitre.org/techniques/T1547/005/",
         "https://attack.mitre.org/techniques/T1047/",
+        "https://attack.mitre.org/techniques/T1685/001/",
     ):
         assert f'href="{expected_url}"' in report_html
         assert 'target="_blank" rel="noopener noreferrer"' in report_html
@@ -584,11 +609,10 @@ def test_mitre_attack_links_across_all_three_reports(tmp_path):
     inv_html = inv_path.read_text(encoding="utf-8")
     for expected_url in (
         "https://attack.mitre.org/techniques/T1082/",
-        "https://attack.mitre.org/techniques/T1562/001/",
-        "https://attack.mitre.org/techniques/T1562/004/",
+        "https://attack.mitre.org/techniques/T1685/",
+        "https://attack.mitre.org/techniques/T1686/003/",
         "https://attack.mitre.org/techniques/T1068/",
-        "https://attack.mitre.org/techniques/T1059/",
-        "https://attack.mitre.org/techniques/T1047/",
+        "https://attack.mitre.org/techniques/T1685/001/",
     ):
         assert f'href="{expected_url}"' in inv_html
 
@@ -601,13 +625,13 @@ def test_mitre_attack_links_across_all_three_reports(tmp_path):
     cli.main(["compare", "--before", str(before_dir), "--after", str(after_dir), "--out", str(cmp_dir)])
     cmp_html = (cmp_dir / "comparison-report.html").read_text(encoding="utf-8")
     for expected_url in (
-        "https://attack.mitre.org/techniques/T1562/006/",
-        "https://attack.mitre.org/techniques/T1068/",
-        "https://attack.mitre.org/techniques/T1562/001/",
+        "https://attack.mitre.org/techniques/T1685/",
+        "https://attack.mitre.org/techniques/T1553/006/",
         "https://attack.mitre.org/techniques/T1106/",
         "https://attack.mitre.org/techniques/T1055/",
         "https://attack.mitre.org/techniques/T1547/005/",
         "https://attack.mitre.org/techniques/T1047/",
+        "https://attack.mitre.org/techniques/T1685/001/",
     ):
         assert f'href="{expected_url}"' in cmp_html
 
@@ -690,10 +714,18 @@ def test_cli_demo_t1685_suite_and_compare(tmp_path):
     cli.main(["demo", "--suite", "t1685", "--out", str(out_dir)])
     pub = out_dir / "signer.pub.pem"
     rep_html = (out_dir / "report.html").read_text(encoding="utf-8")
-    assert "https://attack.mitre.org/techniques/T1685/001/" in rep_html
+    assert 'href="https://attack.mitre.org/techniques/T1685/"' in rep_html
+    assert "https://attack.mitre.org/techniques/T1685/001/" not in rep_html
     assert "https://attack.mitre.org/techniques/T1685/002/" in rep_html
-    assert "https://attack.mitre.org/techniques/T1685/006/" in rep_html
-    assert "https://attack.mitre.org/techniques/T1685/007/" in rep_html
+    assert "https://attack.mitre.org/techniques/T1686/003/" in rep_html
+    assert "https://attack.mitre.org/techniques/T1685/005/" in rep_html
+    assert "https://attack.mitre.org/techniques/T1070/" in rep_html
+    assert "https://attack.mitre.org/techniques/T1689/" in rep_html
+    assert "https://attack.mitre.org/techniques/T1688/" in rep_html
+    assert "https://attack.mitre.org/techniques/T1685/003/" not in rep_html
+    assert "https://attack.mitre.org/techniques/T1685/004/" not in rep_html
+    assert "https://attack.mitre.org/techniques/T1685/006/" not in rep_html
+    assert "https://attack.mitre.org/techniques/T1685/007/" not in rep_html
 
     oscal = json.loads((out_dir / "oscal-draft.json").read_text(encoding="utf-8"))
     assert len(oscal["assessment-results"]["results"][0]["observations"]) == 7

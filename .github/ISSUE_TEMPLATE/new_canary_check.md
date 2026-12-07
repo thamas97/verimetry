@@ -6,7 +6,7 @@ labels: enhancement, canary
 ---
 
 ## MITRE ATT&CK Mapping
-- **Technique / Sub-Technique ID:** (e.g., `T1685.001`, `T1562.006`)
+- **Technique / Sub-Technique ID:** (current ATT&CK v20 id from `verimetry/attack.py`, e.g. `T1685`, `T1685.001`, `T1688`. Do not use the revoked Impair Defenses parent.)
 - **NIST SP 800-53 Rev.5 OSCAL Controls:** (e.g., `si-7`, `au-9`, `au-12`)
 
 ## Non-Destructive Canary Design

@@ -2818,6 +2818,29 @@ class _ControlPlaneHandler(BaseHTTPRequestHandler):
                 return
             use_live = (platform.system() == "Windows") if mode_req == "auto" else (mode_req == "live")
 
+            suite_req = str(body.get("suite") or "internals").strip().lower()
+            if suite_req not in ("internals", "t1685", "classic"):
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"ok": False, "error": "suite must be 'internals', 't1685', or 'classic'"},
+                )
+                return
+
+            raw_checks = body.get("checks")
+            selected_checks: str | list[str] | None = None
+            if raw_checks is not None:
+                if isinstance(raw_checks, str):
+                    selected_checks = raw_checks.strip() or None
+                elif isinstance(raw_checks, list) and all(isinstance(x, str) for x in raw_checks):
+                    cleaned = [x.strip() for x in raw_checks if x.strip()]
+                    selected_checks = cleaned or None
+                else:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"ok": False, "error": "checks must be a string or list of strings"},
+                    )
+                    return
+
             try:
                 window = int(body.get("window", 4))
             except (TypeError, ValueError):
@@ -2880,7 +2903,8 @@ class _ControlPlaneHandler(BaseHTTPRequestHandler):
                     key=key_to_use,
                     live=use_live,
                     window=window,
-                    suite="internals",
+                    checks=selected_checks,
+                    suite=suite_req,
                     persona="both",
                     client=client,
                 )
@@ -2893,7 +2917,8 @@ class _ControlPlaneHandler(BaseHTTPRequestHandler):
                     key=None,
                     live=use_live,
                     window=window,
-                    suite="internals",
+                    checks=selected_checks,
+                    suite=suite_req,
                     persona="both",
                     client=client,
                 )

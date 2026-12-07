@@ -1,6 +1,7 @@
 """Explicit, opt-in CLI. No agent daemon, scheduling, persistence or network traffic."""
 from __future__ import annotations
 import argparse
+from datetime import datetime, timezone
 import json
 import platform
 from pathlib import Path
@@ -39,7 +40,24 @@ def generate(out, key, live=False, window=4, checks=None, suite="classic", perso
     packs = []
     if live:
         from .windows import run_all_internals_checks, collect_host_fingerprint
-        inventory = collect()
+        try:
+            inventory = collect()
+        except OSError:
+            if platform.system() != "Windows":
+                raise
+            inventory = {
+                "kind": "real-windows-inventory",
+                "collected_at": datetime.now(timezone.utc).isoformat(),
+                "status": "unavailable",
+                "error": "OSError",
+            }
+        except Exception as exc:
+            inventory = {
+                "kind": "real-windows-inventory",
+                "collected_at": datetime.now(timezone.utc).isoformat(),
+                "status": "unavailable",
+                "error": type(exc).__name__,
+            }
         save_json(out / "windows-inventory.json", inventory)
         build_inventory_report(inventory, out / "inventory-report.html", persona=persona, client=client)
         selected = [c.strip() for c in checks.split(",") if c.strip()] if isinstance(checks, str) and checks else checks
@@ -109,6 +127,12 @@ def generate(out, key, live=False, window=4, checks=None, suite="classic", perso
             )
             for name in "ABC"
         ]
+    for old_receipt in out.glob("receipt-*.json"):
+        if old_receipt.name != "comparison-receipt.json":
+            try:
+                old_receipt.unlink()
+            except OSError:
+                pass
     for name, receipt in packages:
         pack = sign(receipt, key)
         verified, note = verify(pack, pub, expected_nonce=nonce)
@@ -205,7 +229,7 @@ def main(argv=None):
             name,
             help="Synthetic scenarios (classic A/B/C, 5-check internals, or 7-check T1685 preview)"
             if name == "demo"
-            else "Run all 5 read-only/canary Windows Internals checks + inventory",
+            else "Run read-only Windows checks (5 internals canaries plus WIN-T1685-001, WIN-T1685-006, and WIN-T1685-007) + inventory",
         )
         p.add_argument("--out", default="./verimetry-output")
         p.add_argument("--key", help="Existing Ed25519 PEM signer key; otherwise generated in --out")
@@ -224,7 +248,7 @@ def main(argv=None):
             p.add_argument("--window", type=int, default=4, help="Seconds to observe after canaries (1..15)")
             p.add_argument(
                 "--checks",
-                help="Optional comma-separated subset of check slugs/IDs (default: all 5 checks)",
+                help="Optional comma-separated subset of check slugs/IDs (default: all live checks)",
             )
         else:
             p.add_argument("--suite", choices=("classic", "internals", "t1685"), default="classic", help="Synthetic demo suite (classic, internals, or t1685)")

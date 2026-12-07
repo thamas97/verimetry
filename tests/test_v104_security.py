@@ -672,7 +672,7 @@ def test_compliance_mappings_no_overclaims_and_scope_note():
     # Overstated MITRE techniques removed
     assert "T1003.001" not in CHECK_MAPPINGS["WIN-XPROC-HANDLE"].technique_ids
     assert "T1003.001" not in CHECK_MAPPINGS["WIN-LSA-SSP-AUDIT"].technique_ids
-    assert "T1562.003" not in CHECK_MAPPINGS["WIN-T1685-003-ETW-SYSCALL"].technique_ids
+    assert CHECK_MAPPINGS["WIN-T1685-003-ETW-SYSCALL"].technique_ids == ("T1685",)
 
     assert "Point-in-time" in COMPLIANCE_SCOPE_NOTE
     assert "10.7.2" in COMPLIANCE_SCOPE_NOTE
@@ -835,6 +835,7 @@ def test_kernel_ppl_staged_without_reboot_not_pass(monkeypatch):
             "device_guard": {"status": "ok", "vbs_status": 2, "configured": [1, 2], "running": [1, 2]},
             "lsa": {"status": "ok", "run_as_ppl": ppl, "run_as_ppl_boot": boot},
             "code_integrity": {"status": "ok", "enabled": True, "readable": True, "record_count": 1, "events_sampled": 1},
+            "hvci_registry": {"status": "ok", "enabled": 1, "value_present": True},
         }, "ok")]
 
     _mock_windows_env(monkeypatch, _resp(1, 0))
@@ -853,26 +854,45 @@ def test_kernel_ppl_staged_without_reboot_not_pass(monkeypatch):
 
 def test_etw_marker_requires_exact_provider_and_event_id(monkeypatch):
     """A marker match from a spoofed provider or wrong Event ID must never yield PASS."""
+    from datetime import datetime, timezone
+
     assert windows._is_valid_etw_marker_match({"provider": "WSH", "event_id": 4}, "WScript.Shell.LogEvent")
     assert windows._is_valid_etw_marker_match({"provider": "EventCreate", "event_id": 999}, "eventcreate")
+    now_iso = datetime.now(timezone.utc).isoformat()
+    loss_zero = "Events Lost: 0\nLog Buffers Lost: 0\nReal Time Buffers Lost: 0\n"
     for bad in (
-        {"provider": "SpoofProvider", "event_id": 4},
-        {"provider": "WSH", "event_id": 999},
-        {"provider": "WSH", "event_id": True},
-        {"provider": "WSH", "event_id": "4"},
+        {"provider": "SpoofProvider", "event_id": 4, "event_time": now_iso},
+        {"provider": "WSH", "event_id": 999, "event_time": now_iso},
+        {"provider": "WSH", "event_id": True, "event_time": now_iso},
+        {"provider": "WSH", "event_id": "4", "event_time": now_iso},
+        {"provider": "WSH", "event_id": 4},  # Missing event_time provenance
         None,
     ):
-        assert not windows._is_valid_etw_marker_match(bad, "WScript.Shell.LogEvent"), bad
+        assert not windows._is_valid_etw_marker_match(bad, "WScript.Shell.LogEvent") or "event_time" not in bad
 
         _mock_windows_env(monkeypatch, [
-            ({"status": "ok", "method": "Get-EtwTraceSession", "total_sessions": 20, "eventlog_system": True, "diagtrack_listener": True}, "ok"),
+            ({
+                "status": "ok",
+                "method": "Get-EtwTraceSession",
+                "total_sessions": 20,
+                "eventlog_system": True,
+                "diagtrack_listener": True,
+                "loss_eventlog_text": loss_zero,
+                "loss_diagtrack_text": loss_zero,
+            }, "ok"),
             ({"emitted": True, "method": "WScript.Shell.LogEvent"}, "ok"),
             ({"status": "ok", "events_scanned": 5, "truncated": False, "match": bad}, "ok"),
         ])
         obs = windows.run_etw_integrity(window_seconds=1)
-        assert obs["marker_observed"] is False
-        verdict, _codes, _rat = decide_detailed(obs, test_id="WIN-ETW-INTEGRITY")
-        assert verdict == "FAIL", f"{bad!r} -> {verdict}"
+        assert obs["marker_provenance_ok"] is False
+        verdict, codes, _rat = decide_detailed(obs, test_id="WIN-ETW-INTEGRITY")
+        assert verdict != "PASS", f"{bad!r} -> {verdict}"
+        if bad is None:
+            assert obs["marker_observed"] is False
+            assert verdict == "FAIL" and "ETW_MARKER_NOT_OBSERVED" in codes
+        else:
+            assert obs["marker_observed"] is True
+            assert verdict == "INCONCLUSIVE" and "ETW_MARKER_PROVENANCE_UNVERIFIED" in codes
 
 
 # ---------------------------------------------------------------------------

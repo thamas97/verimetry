@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from . import __version__, cli
-from .core import TEST_SPECS, WINDOWS_INTERNALS_CHECK_IDS, sanitize_client_label
+from .core import ALL_VERIMETRY_CHECK_IDS, TEST_SPECS, sanitize_client_label
 from .receipts import (
     extract_unverified_receipt,
     init_keys,
@@ -166,11 +166,11 @@ def load_directory_verdicts(evidence_dir: str | Path) -> list[dict[str, Any]]:
             "client": str(target_meta.get("client") or ""),
             "simulated": bool(rec.get("simulated", False) or (rec.get("observation") or {}).get("mode") == "simulation"),
         }
-        if tid in WINDOWS_INTERNALS_CHECK_IDS:
+        if tid in ALL_VERIMETRY_CHECK_IDS:
             by_id[tid] = item
         else:
             extra.append(item)
-    ordered = [by_id[tid] for tid in WINDOWS_INTERNALS_CHECK_IDS if tid in by_id]
+    ordered = [by_id[tid] for tid in ALL_VERIMETRY_CHECK_IDS if tid in by_id]
     ordered.extend(extra)
     return ordered
 
