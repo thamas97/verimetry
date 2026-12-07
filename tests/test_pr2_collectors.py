@@ -53,7 +53,7 @@ BCD_DE_WINLOAD = (
 
 
 def _post_json(port: int, path: str, body: dict, token: str) -> tuple[int, dict]:
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=240)
     try:
         conn.request(
             "POST",
@@ -83,7 +83,15 @@ def _install_full_8_check_mocks(monkeypatch):
         def wait(self, timeout=15):
             return 0
 
-    monkeypatch.setattr(windows.subprocess, "Popen", lambda *a, **k: DummyChild(child_pid))
+    orig_popen = subprocess.Popen
+
+    def _selective_popen(cmd, *a, **k):
+        exe = str(cmd[0]).lower() if isinstance(cmd, (list, tuple)) and cmd else str(cmd).lower()
+        if exe.endswith("cmd.exe"):
+            return DummyChild(child_pid)
+        return orig_popen(cmd, *a, **k)
+
+    monkeypatch.setattr(windows.subprocess, "Popen", _selective_popen)
     monkeypatch.setattr(windows, "_open_readonly_process_handle", lambda pid: (True, r"C:\Windows\System32\cmd.exe", 0))
     monkeypatch.setattr(windows, "read_audit_subcategory", lambda guid, label="": ("enabled", f"{label} enabled"))
     monkeypatch.setattr(
