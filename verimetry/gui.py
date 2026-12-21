@@ -148,6 +148,7 @@ def load_directory_verdicts(evidence_dir: str | Path) -> list[dict[str, Any]]:
             "test_id": tid,
             "slug": spec.get("slug") or fpath.stem.removeprefix("receipt-"),
             "title": test_meta.get("title") or spec.get("title") or tid,
+            "rule_version": str(test_meta.get("rule_version") or ""),
             "mitre_attack": test_meta.get("mitre_attack") or spec.get("mitre_attack") or "",
             "compliance_refs": list(
                 rec.get("compliance_refs")
@@ -158,11 +159,13 @@ def load_directory_verdicts(evidence_dir: str | Path) -> list[dict[str, Any]]:
             "verdict": str(rec.get("verdict") or "INCONCLUSIVE"),
             "reason_codes": list(rec.get("reason_codes") or []),
             "rationale": str(rec.get("rationale") or ""),
+            "observation": rec.get("observation") if isinstance(rec.get("observation"), dict) else {},
             "receipt_path": str(fpath),
             "payload_sha256": payload_sha,
             "signer_keyid": keyid,
             "created_at": str(rec.get("created_at") or ""),
             "target_host": str(target_meta.get("host") or ""),
+            "host_fingerprint_sha256": str(target_meta.get("host_fingerprint_sha256") or ""),
             "client": str(target_meta.get("client") or ""),
             "simulated": bool(rec.get("simulated", False) or (rec.get("observation") or {}).get("mode") == "simulation"),
         }

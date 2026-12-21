@@ -10,6 +10,14 @@ from typing import Any
 MITRE_TECHNIQUE_ID_RE = re.compile(r"^T\d{4}(\.\d{3})?$")
 
 
+def mitre_attack_url(technique_id: str) -> str:
+    """Convert a MITRE ATT&CK technique ID (e.g. T1003.001) into its official attack.mitre.org URL."""
+    clean = str(technique_id or "").strip().upper()
+    if not MITRE_TECHNIQUE_ID_RE.match(clean):
+        raise ValueError(f"Invalid MITRE ATT&CK technique ID {technique_id!r}; expected ^T\\d{{4}}(\\.\\d{{3}})?$")
+    return f"https://attack.mitre.org/techniques/{clean.replace('.', '/')}/"
+
+
 @dataclass(frozen=True)
 class MitreTechnique(Mapping[str, str]):
     """Immutable MITRE ATT&CK technique reference supporting both attribute and dict access."""
@@ -37,18 +45,25 @@ class MitreTechnique(Mapping[str, str]):
     def __len__(self) -> int:
         return 2
 
+    @property
+    def url(self) -> str:
+        return mitre_attack_url(self.id)
+
     def to_dict(self) -> dict[str, str]:
         return {"id": self.id, "name": self.name}
 
 
 @dataclass(frozen=True)
 class CheckMapping(Mapping[str, Any]):
-    """Immutable MITRE ATT&CK + PCI-DSS v4.0.1 + SOC 2 mapping entry for a single Verimetry check."""
+    """Immutable MITRE ATT&CK + PCI-DSS v4.0.1 + SOC 2 + ELI5 mapping entry for a single Verimetry check."""
 
     tactic: str
     techniques: tuple[MitreTechnique, ...]
     pci_dss_refs: tuple[str, ...]
     soc2_refs: tuple[str, ...]
+    eli5_title: str = ""
+    eli5_risk: str = ""
+    exec_summary: str = ""
 
     def __post_init__(self) -> None:
         if not isinstance(self.tactic, str) or not self.tactic.strip():
@@ -69,6 +84,12 @@ class CheckMapping(Mapping[str, Any]):
             return self.pci_dss_refs
         if key == "soc2_refs":
             return self.soc2_refs
+        if key == "eli5_title":
+            return self.eli5_title
+        if key == "eli5_risk":
+            return self.eli5_risk
+        if key == "exec_summary":
+            return self.exec_summary
         raise KeyError(key)
 
     def __iter__(self) -> Iterator[str]:
@@ -76,9 +97,12 @@ class CheckMapping(Mapping[str, Any]):
         yield "techniques"
         yield "pci_dss_refs"
         yield "soc2_refs"
+        yield "eli5_title"
+        yield "eli5_risk"
+        yield "exec_summary"
 
     def __len__(self) -> int:
-        return 4
+        return 7
 
     @property
     def technique_ids(self) -> tuple[str, ...]:
@@ -156,9 +180,108 @@ _TECH_T1688 = MitreTechnique("T1688", "Safe Mode Boot")
 _TECH_T1689 = MitreTechnique("T1689", "Downgrade Attack")
 
 
+_RAW_ELI5_CHECK_DESCRIPTIONS: dict[str, dict[str, str]] = {
+    "WIN-4688-CANARY": {
+        "eli5_title": "Is Windows Recording Program Launches?",
+        "eli5_risk": "If it's off, attackers can start programs and leave no trace.",
+        "exec_summary": "This check runs a harmless test program and confirms Windows wrote it to the security log. If the entry is missing, investigators lose the record of what ran, and audit evidence is incomplete.",
+    },
+    "WIN-ETW-INTEGRITY": {
+        "eli5_title": "Are Security Sensors Still Connected?",
+        "eli5_risk": "Stops attackers from quietly unplugging the cameras watching your computers.",
+        "exec_summary": "This check confirms Windows' built-in event feeds are still flowing to your security tools. If they are cut, monitoring goes blind without any alarm, and incident response has gaps.",
+    },
+    "WIN-KERNEL-PPL-HVCI": {
+        "eli5_title": "Is the Password Vault Locked?",
+        "eli5_risk": "Blocks attackers from stealing admin passwords out of memory.",
+        "exec_summary": "This check confirms Windows' core protections are on and guarding the system's secrets. If they are off, stolen credentials can spread an attack across the network, and auditors expect these controls to be enforced.",
+    },
+    "WIN-XPROC-HANDLE": {
+        "eli5_title": "Can Programs Spy on Each Other?",
+        "eli5_risk": "Stops bad programs from sneaking inside trusted ones to hide.",
+        "exec_summary": "This check confirms Windows records when one program reaches into another. Without that record, hidden attacker activity inside trusted software goes unseen by your monitoring team.",
+    },
+    "WIN-LSA-SSP-AUDIT": {
+        "eli5_title": "Is Login Tampering Being Watched?",
+        "eli5_risk": "Catches attackers who plant secret add-ons to steal passwords at login.",
+        "exec_summary": "This check confirms Windows logs changes to the add-ons that handle sign-ins. If unlogged, an attacker can quietly capture credentials and stay in the system, and the change would leave no audit trail.",
+    },
+    "WIN-CMDLINE-WMI": {
+        "eli5_title": "Are Commands and Remote Tasks Logged?",
+        "eli5_risk": "Shows exactly what commands attackers typed, instead of leaving a blank page.",
+        "exec_summary": "This check confirms Windows records command details and built-in remote-management activity. Without them, responders cannot reconstruct what an intruder did, and attackers can persist using tools that are already installed.",
+    },
+    "WIN-ASSURANCE-COMPARE": {
+        "eli5_title": "Did Fixes Break Our Logging?",
+        "eli5_risk": "Catches updates that quietly turn your security cameras back off.",
+        "exec_summary": "This check compares logging health before and after a patch or change. It gives auditors and MSSPs proof that remediation did not weaken monitoring.",
+    },
+    "WIN-T1685-001-EDR-MINIFILTER": {
+        "eli5_title": "Is Antivirus Still Plugged In?",
+        "eli5_risk": "Stops attackers from blinding your antivirus without anyone noticing.",
+        "exec_summary": "This check confirms the security agent's low-level connection to Windows is intact and in its expected position. If it is removed or altered, the agent can look healthy while seeing nothing, which weakens your protection and your evidence.",
+    },
+    "WIN-T1685-002-CLOUD-LOG": {
+        "eli5_title": "Are Cloud Activity Logs Still On?",
+        "eli5_risk": "Keeps attackers from switching off the record of what happens in your cloud.",
+        "exec_summary": "This check confirms that cloud logging tied to this machine is still enabled and reporting. If it is disabled, cloud account misuse can go unrecorded, and compliance reviews will find gaps.",
+    },
+    "WIN-T1685-003-ETW-SYSCALL": {
+        "eli5_title": "Can Security Tools Still See Deep Activity?",
+        "eli5_risk": "Stops attackers from hiding their moves from your security tools.",
+        "exec_summary": "This check confirms the deepest layer of system activity is still visible to monitoring. If it is blocked, advanced attacks can run unseen, and your detection tools quietly lose coverage.",
+    },
+    "WIN-T1685-004-FIREWALL-WFP": {
+        "eli5_title": "Is the Firewall Awake and Logging?",
+        "eli5_risk": "Prevents attackers from turning off the door guard and the visitor log.",
+        "exec_summary": "This check confirms the Windows firewall is on and recording network activity. If it is off, attackers can communicate freely, and investigators lose the record of who connected.",
+    },
+    "WIN-T1685-005-USN-EVTX": {
+        "eli5_title": "Has Anyone Erased the Logs?",
+        "eli5_risk": "Catches attackers who shred the diary of what they did.",
+        "exec_summary": "This check looks for signs that Windows event logs were cleared or wiped. Erased logs usually point to a cover-up and destroy evidence that auditors and responders depend on.",
+    },
+    "WIN-T1685-006-VBS-VTL1-BCD": {
+        "eli5_title": "Is the Hardware-Backed Shield Still On?",
+        "eli5_risk": "Stops attackers from quietly turning off Windows' strongest password protection.",
+        "exec_summary": "This check confirms the startup settings that enable Windows' isolated security layer have not been downgraded. If they have, credential theft protections can be silently disabled at the next reboot.",
+    },
+    "WIN-T1685-007-SAFEBOOT-BCD": {
+        "eli5_title": "Is Safe Mode Booby-Trapped?",
+        "eli5_risk": "Stops attackers from rebooting into a mode where security tools are asleep.",
+        "exec_summary": "This check confirms the computer is not set to restart into Safe Mode, where most monitoring does not run. Ransomware operators use this trick to work unwatched, so an unexpected setting is a warning sign.",
+    },
+}
+
+ELI5_CHECK_DESCRIPTIONS: Mapping[str, Mapping[str, str]] = MappingProxyType(
+    {cid: MappingProxyType(dict(desc)) for cid, desc in _RAW_ELI5_CHECK_DESCRIPTIONS.items()}
+)
+
+
+def _make_check_mapping(
+    check_id: str,
+    *,
+    tactic: str,
+    techniques: tuple[MitreTechnique, ...],
+    pci_dss_refs: tuple[str, ...],
+    soc2_refs: tuple[str, ...],
+) -> CheckMapping:
+    eli5 = ELI5_CHECK_DESCRIPTIONS[check_id]
+    return CheckMapping(
+        tactic=tactic,
+        techniques=techniques,
+        pci_dss_refs=pci_dss_refs,
+        soc2_refs=soc2_refs,
+        eli5_title=eli5["eli5_title"],
+        eli5_risk=eli5["eli5_risk"],
+        exec_summary=eli5["exec_summary"],
+    )
+
+
 CHECK_MAPPINGS: Mapping[str, CheckMapping] = MappingProxyType(
     {
-        "WIN-4688-CANARY": CheckMapping(
+        "WIN-4688-CANARY": _make_check_mapping(
+            "WIN-4688-CANARY",
             tactic="Execution / Defense Evasion",
             techniques=(_TECH_T1685_001,),
             pci_dss_refs=(
@@ -169,7 +292,8 @@ CHECK_MAPPINGS: Mapping[str, CheckMapping] = MappingProxyType(
             ),
             soc2_refs=("SOC 2: CC7.2",),
         ),
-        "WIN-ETW-INTEGRITY": CheckMapping(
+        "WIN-ETW-INTEGRITY": _make_check_mapping(
+            "WIN-ETW-INTEGRITY",
             tactic="Defense Evasion",
             techniques=(_TECH_T1685,),
             pci_dss_refs=(
@@ -179,7 +303,8 @@ CHECK_MAPPINGS: Mapping[str, CheckMapping] = MappingProxyType(
             ),
             soc2_refs=("SOC 2: CC7.2",),
         ),
-        "WIN-KERNEL-PPL-HVCI": CheckMapping(
+        "WIN-KERNEL-PPL-HVCI": _make_check_mapping(
+            "WIN-KERNEL-PPL-HVCI",
             tactic="Defense Evasion / Credential Access",
             techniques=(_TECH_T1553_006, _TECH_T1003_001,),
             pci_dss_refs=(
@@ -190,7 +315,8 @@ CHECK_MAPPINGS: Mapping[str, CheckMapping] = MappingProxyType(
             ),
             soc2_refs=("SOC 2: CC6.1", "SOC 2: CC7.2"),
         ),
-        "WIN-XPROC-HANDLE": CheckMapping(
+        "WIN-XPROC-HANDLE": _make_check_mapping(
+            "WIN-XPROC-HANDLE",
             tactic="Defense Evasion / Execution",
             techniques=(_TECH_T1106, _TECH_T1055),
             pci_dss_refs=(
@@ -200,7 +326,8 @@ CHECK_MAPPINGS: Mapping[str, CheckMapping] = MappingProxyType(
             ),
             soc2_refs=("SOC 2: CC7.2",),
         ),
-        "WIN-LSA-SSP-AUDIT": CheckMapping(
+        "WIN-LSA-SSP-AUDIT": _make_check_mapping(
+            "WIN-LSA-SSP-AUDIT",
             tactic="Credential Access / Persistence",
             techniques=(_TECH_T1547_005, _TECH_T1556),
             pci_dss_refs=(
@@ -211,7 +338,8 @@ CHECK_MAPPINGS: Mapping[str, CheckMapping] = MappingProxyType(
             ),
             soc2_refs=("SOC 2: CC7.2",),
         ),
-        "WIN-CMDLINE-WMI": CheckMapping(
+        "WIN-CMDLINE-WMI": _make_check_mapping(
+            "WIN-CMDLINE-WMI",
             tactic="Execution / Persistence",
             techniques=(_TECH_T1047, _TECH_T1685_001, _TECH_T1059,),
             pci_dss_refs=(
@@ -222,7 +350,8 @@ CHECK_MAPPINGS: Mapping[str, CheckMapping] = MappingProxyType(
             ),
             soc2_refs=("SOC 2: CC7.2",),
         ),
-        "WIN-ASSURANCE-COMPARE": CheckMapping(
+        "WIN-ASSURANCE-COMPARE": _make_check_mapping(
+            "WIN-ASSURANCE-COMPARE",
             tactic="Defense Evasion / Post-Change Assurance",
             techniques=(_TECH_T1190,),
             pci_dss_refs=(
@@ -231,7 +360,8 @@ CHECK_MAPPINGS: Mapping[str, CheckMapping] = MappingProxyType(
             ),
             soc2_refs=("SOC 2: CC7.2", "SOC 2: CC8.1"),
         ),
-        "WIN-T1685-001-EDR-MINIFILTER": CheckMapping(
+        "WIN-T1685-001-EDR-MINIFILTER": _make_check_mapping(
+            "WIN-T1685-001-EDR-MINIFILTER",
             tactic="Defense Evasion",
             techniques=(_TECH_T1685,),
             pci_dss_refs=(
@@ -241,7 +371,8 @@ CHECK_MAPPINGS: Mapping[str, CheckMapping] = MappingProxyType(
             ),
             soc2_refs=("SOC 2: CC6.8", "SOC 2: CC7.2"),
         ),
-        "WIN-T1685-002-CLOUD-LOG": CheckMapping(
+        "WIN-T1685-002-CLOUD-LOG": _make_check_mapping(
+            "WIN-T1685-002-CLOUD-LOG",
             tactic="Defense Evasion",
             techniques=(_TECH_T1685_002,),
             pci_dss_refs=(
@@ -251,7 +382,8 @@ CHECK_MAPPINGS: Mapping[str, CheckMapping] = MappingProxyType(
             ),
             soc2_refs=("SOC 2: CC7.2",),
         ),
-        "WIN-T1685-003-ETW-SYSCALL": CheckMapping(
+        "WIN-T1685-003-ETW-SYSCALL": _make_check_mapping(
+            "WIN-T1685-003-ETW-SYSCALL",
             tactic="Defense Evasion",
             techniques=(_TECH_T1685,),
             pci_dss_refs=(
@@ -262,7 +394,8 @@ CHECK_MAPPINGS: Mapping[str, CheckMapping] = MappingProxyType(
             ),
             soc2_refs=("SOC 2: CC7.2",),
         ),
-        "WIN-T1685-004-FIREWALL-WFP": CheckMapping(
+        "WIN-T1685-004-FIREWALL-WFP": _make_check_mapping(
+            "WIN-T1685-004-FIREWALL-WFP",
             tactic="Defense Evasion",
             techniques=(_TECH_T1686_003,),
             pci_dss_refs=(
@@ -272,7 +405,8 @@ CHECK_MAPPINGS: Mapping[str, CheckMapping] = MappingProxyType(
             ),
             soc2_refs=("SOC 2: CC6.6", "SOC 2: CC7.2"),
         ),
-        "WIN-T1685-005-USN-EVTX": CheckMapping(
+        "WIN-T1685-005-USN-EVTX": _make_check_mapping(
+            "WIN-T1685-005-USN-EVTX",
             tactic="Defense Evasion",
             techniques=(_TECH_T1685_005, _TECH_T1070,),
             pci_dss_refs=(
@@ -284,7 +418,8 @@ CHECK_MAPPINGS: Mapping[str, CheckMapping] = MappingProxyType(
             ),
             soc2_refs=("SOC 2: CC7.2", "SOC 2: CC7.3"),
         ),
-        "WIN-T1685-006-VBS-VTL1-BCD": CheckMapping(
+        "WIN-T1685-006-VBS-VTL1-BCD": _make_check_mapping(
+            "WIN-T1685-006-VBS-VTL1-BCD",
             tactic="Defense Evasion / Credential Access",
             techniques=(_TECH_T1689,),
             pci_dss_refs=(
@@ -293,7 +428,8 @@ CHECK_MAPPINGS: Mapping[str, CheckMapping] = MappingProxyType(
             ),
             soc2_refs=("SOC 2: CC6.1", "SOC 2: CC7.1", "SOC 2: CC7.2"),
         ),
-        "WIN-T1685-007-SAFEBOOT-BCD": CheckMapping(
+        "WIN-T1685-007-SAFEBOOT-BCD": _make_check_mapping(
+            "WIN-T1685-007-SAFEBOOT-BCD",
             tactic="Defense Evasion",
             techniques=(_TECH_T1688,),
             pci_dss_refs=(

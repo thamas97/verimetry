@@ -12,6 +12,7 @@ from .mappings import (
     CHECK_MAPPINGS,
     COMPARISON_DRIFT_CONTEXT,
     COMPLIANCE_SCOPE_NOTE,
+    ELI5_CHECK_DESCRIPTIONS,
     INVENTORY_SECTION_MAPPINGS,
     MITRE_TECHNIQUE_ID_RE,
     TECHNIQUE_NAME_INDEX,
@@ -1461,6 +1462,10 @@ def build_report(packages, output, persona="both", client=None):
         host_line = f'<div class="mono" style="font-size:12px;color:var(--text-dim)">Host: {target}</div>' if test.get("title") else ""
 
         pb = _check_playbook(test_id_raw, verdict_raw, r.get("rationale", ""))
+        eli5_entry = ELI5_CHECK_DESCRIPTIONS.get(test_id_raw) or {}
+        eli5_title_html = escape(eli5_entry.get("eli5_title") or title_raw)
+        eli5_risk_html = escape(eli5_entry.get("eli5_risk") or pb["headline"])
+        exec_summary_html = escape(eli5_entry.get("exec_summary") or pb["customer"])
         biz_headline = escape(pb["headline"])
         biz_customer = escape(pb["customer"])
         mssp_blocker = escape(pb["blocker"])
@@ -1470,22 +1475,25 @@ def build_report(packages, output, persona="both", client=None):
         customer_cards.append(
             f'<article class="card {verdict_cls}">'
             f'<div class="eyebrow"><span>{mode}</span> · <span>{test_id}</span>{badge}</div>'
-            f'<h2>{title}</h2>'
+            f'<h2>{eli5_title_html}</h2>'
+            f'<div style="font-size:13px;color:var(--text-muted);margin-top:-4px">{eli5_risk_html}</div>'
             f'{host_line}'
             f'<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">'
             f'<span class="pill {verdict_cls}"><strong>{verdict}</strong></span>'
             f'{cust_comp_html}'
             f'</div>'
             f'<div class="biz-headline">{biz_headline}</div>'
-            f'<p>{biz_customer}</p>'
+            f'<p>{exec_summary_html}</p>'
             f'<div class="impact-box"><b>Observed Evidence Rule:</b> {rationale}</div>'
             f'<details class="drawer"><summary>Inspect Technical Evidence &amp; DSSE Payload Digest ({sha_short}…)</summary>'
-            f'<pre>Receipt ID:   {recid}\nPayload Type: {escape(payload_type)}\nReason Codes: {reason_codes_str}\nSHA-256:      {sha_full}\nRule:         {rule_ver}\n\n{raw_obs_json}</pre></details>'
+            f'<pre>Check Title:  {title}\nReceipt ID:   {recid}\nPayload Type: {escape(payload_type)}\nReason Codes: {reason_codes_str}\nSHA-256:      {sha_full}\nRule:         {rule_ver}\n\n{raw_obs_json}</pre></details>'
             f'</article>'
         )
 
         mssp_rows.append(
             f'<tr>'
+            f'<td><div style="font-weight:700;color:var(--text)">{eli5_title_html}</div>'
+            f'<div style="font-size:12px;color:var(--text-muted);margin-top:4px">{eli5_risk_html}</div></td>'
             f'<td><div class="mono" style="font-weight:800;color:var(--cyan)">{test_id}</div>'
             f'<div style="font-weight:700;margin:4px 0">{title}</div>'
             f'<div style="font-size:12px;color:var(--text-dim)">Rule: <code class="mono">{rule_ver}</code> · Host: {target}</div>'
@@ -1613,9 +1621,10 @@ def build_report(packages, output, persona="both", client=None):
       <table>
         <thead>
           <tr>
-            <th style="width:25%">Check, Rule, MITRE &amp; Compliance</th>
-            <th style="width:28%">Deterministic Verdict &amp; Chain of Custody</th>
-            <th style="width:47%">Engineering Blocker &amp; Copyable Remediation</th>
+            <th style="width:22%">Plain-English Risk (ELI5)</th>
+            <th style="width:22%">Check, Rule, MITRE &amp; Compliance</th>
+            <th style="width:23%">Deterministic Verdict &amp; Chain of Custody</th>
+            <th style="width:33%">Engineering Blocker &amp; Copyable Remediation</th>
           </tr>
         </thead>
         <tbody>{''.join(mssp_rows)}</tbody>
@@ -2006,13 +2015,17 @@ def build_comparison_report(signed_package, output, persona="both", client=None)
         a_sha = escape(str(item.get("after_sha256", ""))[:16])
 
         pb = _check_playbook(tid_raw, av_raw, str(item.get("after_rationale", "")))
+        eli5_entry = ELI5_CHECK_DESCRIPTIONS.get(tid_raw) or {}
+        eli5_title_html = escape(eli5_entry.get("eli5_title") or title_raw)
+        eli5_risk_html = escape(eli5_entry.get("eli5_risk") or pb["headline"])
         biz_headline = escape(pb["headline"])
         guidance_html = render_mssp_guidance_block(tid_raw, av_raw, fallback_cmd=pb["cmd"])
 
         customer_cards.append(
             f'<article class="card {av_cls}">'
             f'<div class="eyebrow"><span>{tid}</span> · {mitre_html}</div>'
-            f'<h2>{title}</h2>'
+            f'<h2>{eli5_title_html}</h2>'
+            f'<div style="font-size:13px;color:var(--text-muted);margin-top:-4px">{eli5_risk_html}</div>'
             f'<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">'
             f'<span class="pill {bv_cls}">{bv}</span> <span style="color:var(--text-dim)">&rarr;</span> '
             f'<span class="pill {av_cls}"><strong>{av}</strong></span>'
@@ -2023,12 +2036,14 @@ def build_comparison_report(signed_package, output, persona="both", client=None)
             f'<p>{impact}</p>'
             f'<div class="impact-box"><b>Recommended Next Step:</b> {action}</div>'
             f'<details class="drawer"><summary>Before / After Evidence &amp; Receipt Hashes</summary>'
-            f'<pre>Before ({before_dir}): {bv} — {b_rat}\nBefore SHA-256: {b_sha_full}\n\nAfter  ({after_dir}): {av} — {a_rat}\nAfter  SHA-256: {a_sha_full}</pre></details>'
+            f'<pre>Check Title:    {title}\nBefore ({before_dir}): {bv} — {b_rat}\nBefore SHA-256: {b_sha_full}\n\nAfter  ({after_dir}): {av} — {a_rat}\nAfter  SHA-256: {a_sha_full}</pre></details>'
             f'</article>'
         )
 
         mssp_rows.append(
             f'<tr>'
+            f'<td><div style="font-weight:700;color:var(--text)">{eli5_title_html}</div>'
+            f'<div style="font-size:12px;color:var(--text-muted);margin-top:4px">{eli5_risk_html}</div></td>'
             f'<td><div class="mono" style="font-weight:800;color:var(--cyan)">{tid}</div>'
             f'<div style="font-weight:700;margin:4px 0">{title}</div>'
             f'<div style="margin-top:6px">{mitre_html}</div>'
@@ -2169,10 +2184,11 @@ def build_comparison_report(signed_package, output, persona="both", client=None)
       <table>
         <thead>
           <tr>
-            <th style="width:20%">Check, MITRE &amp; Compliance</th>
-            <th style="width:21%">Before ({before_dir})</th>
-            <th style="width:21%">After ({after_dir})</th>
-            <th style="width:38%">Transition, Impact &amp; Copyable Remediation</th>
+            <th style="width:19%">Plain-English Risk (ELI5)</th>
+            <th style="width:18%">Check, MITRE &amp; Compliance</th>
+            <th style="width:16%">Before ({before_dir})</th>
+            <th style="width:16%">After ({after_dir})</th>
+            <th style="width:31%">Transition, Impact &amp; Copyable Remediation</th>
           </tr>
         </thead>
         <tbody>
