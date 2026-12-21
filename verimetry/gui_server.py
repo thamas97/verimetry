@@ -2473,8 +2473,8 @@ a.tag.mitre-link:hover {{
     if (custBadge) {{
       custBadge.className = "verify-pill-btn " + cls;
       custBadge.textContent = cls === "valid"
-        ? "✓ Receipt Verified (Ed25519)"
-        : (cls === "rejected" ? "✕ Receipt Verification Failed" : "◇ Verify Receipt (Ed25519)");
+        ? "\\u2713 Receipt Verified (Ed25519)"
+        : (cls === "rejected" ? "\\u2715 Receipt Verification Failed" : "\\u25c7 Verify Receipt (Ed25519)");
     }}
 
     if (pSha) pSha.textContent = sha || "—";

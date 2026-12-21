@@ -122,7 +122,13 @@ def test_control_plane_js_mitre_links_format_and_security():
     script_m = re.search(r"<script[^>]*>(.*?)</script>", html, re.DOTALL)
     assert script_m is not None
     js_src = script_m.group(1)
-    node_check = subprocess.run(["node", "--check"], input=js_src, text=True, capture_output=True)
+    node_check = subprocess.run(
+        ["node", "--check"],
+        input=js_src,
+        text=True,
+        encoding="utf-8",
+        capture_output=True,
+    )
     assert node_check.returncode == 0, node_check.stderr
 
     # Verify extracted MITRE URL helper produces exact paths for parent, sub-technique, and rejects XSS
@@ -142,7 +148,7 @@ def test_control_plane_js_mitre_links_format_and_security():
     };
     console.log(JSON.stringify(out));
     """
-    proc = subprocess.run(["node", "-e", probe_js], text=True, capture_output=True, check=True)
+    proc = subprocess.run(["node", "-e", probe_js], text=True, encoding="utf-8", capture_output=True, check=True)
     res = json.loads(proc.stdout)
     assert res["parent"] == "https://attack.mitre.org/techniques/T1685/"
     assert res["sub1"] == "https://attack.mitre.org/techniques/T1685/001/"
