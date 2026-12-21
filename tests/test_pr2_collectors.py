@@ -490,6 +490,8 @@ def test_real_windows_host_assess_cli_and_control_plane(tmp_path):
             [sys.executable, "-m", "verimetry", "verify", "--receipt", str(rpath), "--public", str(pub)],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
         assert cli_ver.returncode == 0, cli_ver.stdout + "\n" + cli_ver.stderr

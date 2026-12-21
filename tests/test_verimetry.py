@@ -1079,7 +1079,14 @@ def test_gui_headless_import_and_privilege_helpers(monkeypatch):
         "finally:\n"
         "    srv.server_close()\n"
     )
-    proc = subprocess.run([sys.executable, "-c", blocker], capture_output=True, text=True, check=False)
+    proc = subprocess.run(
+        [sys.executable, "-c", blocker],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
     assert proc.returncode == 0, f"Zero-tkinter import check failed: {proc.stderr}"
 
     # 3. Privilege context detection (Demo Mode, Standard User, Administrator)

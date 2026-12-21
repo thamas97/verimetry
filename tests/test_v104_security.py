@@ -495,7 +495,13 @@ def test_xss_escaped_in_control_plane_portal_and_static_html_reports(tmp_path, m
         # Verify inline JS still parses cleanly under Node when XSS strings are injected
         script_m = re.search(r"<script[^>]*>(.*?)</script>", page, re.DOTALL)
         assert script_m is not None
-        node_check = subprocess.run(["node", "--check"], input=script_m.group(1), text=True, capture_output=True)
+        node_check = subprocess.run(
+            ["node", "--check"],
+            input=script_m.group(1),
+            text=True,
+            encoding="utf-8",
+            capture_output=True,
+        )
         assert node_check.returncode == 0, node_check.stderr
     finally:
         srv.stop()
@@ -718,6 +724,8 @@ def test_v100_dsse_test_vectors_offline_verification():
             cwd=str(REPO_ROOT),
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
         assert proc.returncode == 0, f"{fname}: {proc.stdout}\n{proc.stderr}"
