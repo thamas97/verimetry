@@ -142,18 +142,50 @@ def test_get_root_returns_both_portals_and_zero_external_cdn_links(control_plane
         assert resp.headers.get("X-Frame-Options") == "DENY"
         assert "no-store" in resp.headers.get("Cache-Control", "")
 
-    # Both perspectives + persistent Matching Receipt Proof Banner + 1-page PDF print CSS
+    # Both perspectives + Tamper-Proof Verification Seal + MSSP Match Seal + 1-page PDF print CSS
     assert 'id="view-mssp"' in html
     assert 'id="view-customer"' in html
     assert "MSSP Multi-Tenant Command" in html
     assert "Customer Trust Portal" in html
     assert "Cryptographic Match Seal" in html
+    assert "Tamper-Proof Verification Seal" in html
+    assert "Devices Verified" in html
+    assert "Visibility Progress" in html
+    assert "Verified &amp; Recording" in html
+    assert "Verified & Recording" in html
     assert "Verified Telemetry Portal for" in html
-    assert "Export 1-Page Executive PDF" in html
+    assert "Export for Board / Underwriter (PDF)" in html
+    assert "Verify Offline / Simulate 1-Byte Tamper" in html
     assert "Inspect &amp; Simulate 1-Byte Tamper" in html
     assert "@media print" in html
     assert "print-color-adjust: exact !important;" in html
     assert "#0B0F17" in html
+
+    # Customer Trust Portal HTML + Topbar must not leak developer/UAC plumbing or Agile/math jargon
+    topbar_m = re.search(r'<header class="topbar">.*?</header>', html, re.DOTALL)
+    assert topbar_m is not None
+    cust_start = html.index('<section id="view-customer"')
+    cust_end = html.index('<footer class="print-crypto-footer">')
+    customer_visible_html = topbar_m.group(0) + html[cust_start:cust_end]
+
+    for banned_in_customer in (
+        "Copy Issue #1 Summary",
+        "Elapsed Δt",
+        "Elapsed &Delta;t",
+        "Blind Burn-Down",
+        "Standard User (Non-Elevated)",
+        "Administrator (Elevated)",
+        "Relaunch Elevated",
+    ):
+        assert banned_in_customer not in customer_visible_html, (
+            f"Forbidden string {banned_in_customer!r} leaked into Customer Trust Portal HTML"
+        )
+
+    # MSSP Command view retains Issue #1 copy button and uses reframed verification labels
+    mssp_html = html[html.index('<section id="view-mssp"') : cust_start]
+    assert "Copy Issue #1 Summary" in mssp_html
+    assert "Limited Mode (Admin Required)" in mssp_html
+    assert "Run Full Verification (UAC)" in mssp_html
 
     # Strictly offline / air-gapped: zero external CDN scripts, stylesheets, fonts, or @import rules
     assert not re.search(r"<script[^>]+src=", html, re.IGNORECASE)
