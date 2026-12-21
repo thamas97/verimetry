@@ -170,6 +170,8 @@ def test_v1_0_0_dsse_test_vectors_still_verify_cleanly():
             cwd=str(REPO_ROOT),
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
         assert proc.returncode == 0, f"{vec_path.name}: {proc.stdout}\n{proc.stderr}"

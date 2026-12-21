@@ -266,11 +266,14 @@ def test_control_plane_api_exposes_eli5_mitre_urls_and_fleet_scope(tmp_path):
     try:
         auth = {"X-Verimetry-Token": srv.token}
 
-        # 1. GET / renders Customer Portal redesign + compact footer Match Seal + MSSP ELI5/Fleet Scope
+        # 1. GET / renders Customer Portal redesign + top-level Tamper-Proof Verification Seal + MSSP ELI5/Scope
         st, _h, raw_html = _http_req(srv.port, "GET", "/")
         assert st == 200
         page = raw_html.decode("utf-8")
         assert 'id="cust-fleet-ratio"' in page
+        assert 'id="cust-visibility-banner"' in page
+        assert 'id="cust-seal-card"' in page
+        assert 'id="cust-tech-proof"' in page
         assert 'id="cust-rollup-tiles"' in page
         assert 'data-verdict-filter="PASS"' in page
         assert 'data-verdict-filter="INCONCLUSIVE"' in page
@@ -280,9 +283,10 @@ def test_control_plane_api_exposes_eli5_mitre_urls_and_fleet_scope(tmp_path):
         assert 'id="input-expected-hosts"' in page
         assert "Plain-English Risk (ELI5)" in page
         assert "Compliance &amp; Framework" in page
-        assert "Receipt Verified (Ed25519)" in page
-        # Cryptographic Match Seal moved into footer AFTER Customer Trust Portal
-        assert page.index('id="view-customer"') < page.index('id="match-seal"')
+        assert "Tamper-Proof Verification Seal" in page
+        # MSSP Match Seal lives strictly inside #view-mssp; Customer Seal Card lives at top of #view-customer
+        assert page.index('id="view-mssp"') < page.index('id="match-seal"') < page.index('id="view-customer"')
+        assert page.index('id="view-customer"') < page.index('id="cust-seal-card"') < page.index('id="customer-table-container"')
 
         # 2. Single-host POST /api/assess defaults cleanly to 1 of 1 (100.0%) and attaches ELI5 + MITRE URLs
         st, _h, raw_assess = _http_req(
@@ -425,3 +429,152 @@ def test_early_403_post_drains_small_body_and_caps_at_64kb(tmp_path):
         assert raw_resp.startswith(b"HTTP/1.1 403 ")
     finally:
         srv.stop()
+
+
+# ---------------------------------------------------------------------------
+# 5. Five-Persona UI & Copy Polish Upgrades (Customer Trust Portal & MSSP View)
+# ---------------------------------------------------------------------------
+
+
+def test_persona_audit_five_ui_copy_polish_upgrades():
+    """Verify all 5 Customer Trust Portal & MSSP Command UI/copy polish upgrades and JS formatters."""
+    html = gui_server.render_control_plane_html("tok-polish", "SecValMSSP", "Northwind Health")
+
+    # 1. Privilege label mapping helper preserves API backward-compat while reframing MSSP labels
+    assert gui_server._mssp_privilege_badge_text("standard", "Standard User (Non-Elevated)") == (
+        "Limited Mode (Admin Required)"
+    )
+    assert gui_server._mssp_privilege_badge_text("elevated", "Administrator (Elevated)") == (
+        "Full System Verification"
+    )
+    assert gui_server._mssp_privilege_badge_text("demo", "Demo Mode (Linux)") == "Demo Mode (Linux)"
+
+    # Slice topbar, MSSP view, and Customer Trust Portal HTML
+    topbar_m = re.search(r'<header class="topbar">.*?</header>', html, re.DOTALL)
+    assert topbar_m is not None
+    mssp_start = html.index('<section id="view-mssp"')
+    cust_start = html.index('<section id="view-customer"')
+    print_footer_start = html.index('<footer class="print-crypto-footer">')
+
+    topbar_html = topbar_m.group(0)
+    mssp_html = html[mssp_start:cust_start]
+    customer_html = html[cust_start:print_footer_start]
+    customer_visible_surface = topbar_html + customer_html
+
+    # 2. Forbidden developer/UAC/Agile/math-jargon strings must NOT appear in Customer Trust Portal HTML
+    for banned in (
+        "Copy Issue #1 Summary",
+        "Elapsed Δt",
+        "Elapsed &Delta;t",
+        "Blind Burn-Down",
+        "Standard User (Non-Elevated)",
+        "Administrator (Elevated)",
+        "Relaunch Elevated",
+    ):
+        assert banned not in customer_visible_surface, f"{banned!r} must not appear in Customer Trust Portal"
+
+    for globally_removed in (
+        "Elapsed Δt",
+        "Elapsed &Delta;t",
+        "Blind Burn-Down",
+        "Standard User (Non-Elevated)",
+        "Administrator (Elevated)",
+        "Relaunch Elevated",
+    ):
+        assert globally_removed not in html, f"{globally_removed!r} must be removed across Control Plane HTML"
+
+    # 3. MSSP Multi-Tenant Command view retains Issue #1 copy, Failed urgency, and reframed verification controls
+    assert "Copy Issue #1 Summary" in mssp_html
+    assert "Limited Mode (Admin Required)" in mssp_html
+    assert "Run Full Verification (UAC)" in mssp_html
+    assert "Confirmed FAIL (Failed)" in mssp_html
+
+    # 4. Customer Trust Portal renders all upgraded executive, MSP QBR, underwriter, and moat copy
+    for expected_customer_copy in (
+        "Devices Verified",
+        "Scope source: Local Host Inventory",
+        "Point-in-time snapshot",
+        "Visibility Progress",
+        "Managed &amp; Verified by",
+        "SecValMSSP",
+        "Tamper-Proof Verification Seal",
+        "Cryptographic Integrity Receipt",
+        "Export for Board / Underwriter (PDF)",
+        "Verify Offline / Simulate 1-Byte Tamper",
+        "Technical Proof Details",
+        "Verified &amp; Recording",
+        "Verification Blocked (Access Needed)",
+        "Logging Inactive (Remediation Planned)",
+    ):
+        assert expected_customer_copy in customer_html, f"Missing {expected_customer_copy!r} in Customer Portal"
+
+    # 5. Technical algorithm details (Ed25519, SHA-256, CLI verify command) are tucked inside <details id="cust-tech-proof">
+    details_m = re.search(r'<details id="cust-tech-proof"[^>]*>.*?</details>', customer_html, re.DOTALL)
+    assert details_m is not None
+    details_html = details_m.group(0)
+    assert "Ed25519" in details_html
+    assert "SHA-256" in details_html
+    assert "python -m verimetry verify" in details_html
+    collapsed_customer_html = customer_html.replace(details_html, "")
+    assert "Ed25519" not in collapsed_customer_html
+    assert "SHA-256" not in collapsed_customer_html
+    assert "python -m verimetry verify" not in collapsed_customer_html
+
+    # 6. Execute production inline JS helpers in Node to verify exact dynamic formatting
+    script_m = re.search(r"<script[^>]*>(.*?)</script>", html, re.DOTALL)
+    assert script_m is not None
+    js_src = script_m.group(1)
+    pure_helpers = js_src[js_src.index("function esc(") : js_src.index("function setStatus(")]
+    probe = (
+        "const MITRE_ID_RE = /^T\\d{4}(\\.\\d{3})?$/i;\n"
+        + pure_helpers
+        + """
+        const vp = computeVisibilityProgress({
+          before_inconclusive_count: 7,
+          after_inconclusive_count: 3,
+          before_fail_count: 0,
+          after_fail_count: 0,
+          hardened_to_pass_count: 0,
+          regression_count: 0
+        });
+        const out = {
+          vpHeadline: vp.headline,
+          elapsedPlain: formatElapsedPlain({ elapsed_human: "27m 43s" }),
+          updatedAgo: formatUpdatedAgo("", { elapsed_human: "27m 43s" }),
+          devices1of1: formatDevicesVerifiedLine(1, 1),
+          devices3of5: formatDevicesVerifiedLine(3, 5),
+          scope1of1: formatScopeSourceSubline(1, 1),
+          scope3of5: formatScopeSourceSubline(3, 5),
+          lblPass: execStatusLabel("PASS"),
+          lblInc: execStatusLabel("INCONCLUSIVE"),
+          lblFail: execStatusLabel("FAIL"),
+          transFixed: execTransitionHtml("INCONCLUSIVE", "PASS"),
+          msspStd: msspPrivilegeLabel({ mode: "standard", badge_text: "Standard User (Non-Elevated)" }),
+          msspAdm: msspPrivilegeLabel({ mode: "elevated", is_admin: true, badge_text: "Administrator (Elevated)" })
+        };
+        console.log(JSON.stringify(out));
+        """
+    )
+    proc = subprocess.run(
+        ["node", "-e", probe],
+        text=True,
+        encoding="utf-8",
+        capture_output=True,
+        check=True,
+    )
+    res = json.loads(proc.stdout)
+    assert res["vpHeadline"] == "Visibility Progress: 4 of 7 Gaps Closed (57%) \u00b7 0 Reopened"
+    assert res["elapsedPlain"] == "Time since last check: 28 minutes"
+    assert res["updatedAgo"] == "Updated 28 mins ago"
+    assert res["devices1of1"] == "Devices Verified: 1 of 1 Known (0 Unaccounted)"
+    assert res["devices3of5"] == "Devices Verified: 3 of 5 Known (2 Unaccounted)"
+    assert res["scope1of1"] == "Scope source: Local Host Inventory \u00b7 0 Offline \u00b7 Point-in-time snapshot"
+    assert res["scope3of5"] == "Scope source: Local Host Inventory \u00b7 2 Offline \u00b7 Point-in-time snapshot"
+    assert res["lblPass"] == "Verified & Recording"
+    assert res["lblInc"] == "Verification Blocked (Access Needed)"
+    assert res["lblFail"] == "Logging Inactive (Remediation Planned)"
+    assert "Blind Spot &rarr; Verified &amp; Recording" in res["transFixed"]
+    assert "Fixed &middot; Improved since last check" in res["transFixed"]
+    assert res["msspStd"] == "Limited Mode (Admin Required)"
+    assert res["msspAdm"] == "Full System Verification"
+
