@@ -859,6 +859,15 @@ def _discover_workspace_state(
     }
 
 
+def _mssp_privilege_badge_text(mode: str, fallback: str) -> str:
+    """Return MSSP view privilege label without UAC plumbing jargon."""
+    if mode == "elevated":
+        return "Full System Verification"
+    if mode == "standard":
+        return "Limited Mode (Admin Required)"
+    return fallback
+
+
 def _detect_host_metadata() -> dict[str, Any]:
     priv = get_privilege_context()
     return {
@@ -870,6 +879,7 @@ def _detect_host_metadata() -> dict[str, Any]:
         "is_admin": priv["is_admin"],
         "mode": priv["mode"],
         "badge_text": priv["badge_text"],
+        "mssp_badge_text": _mssp_privilege_badge_text(priv["mode"], priv["badge_text"]),
         "badge_kind": priv["badge_kind"],
     }
 
@@ -1318,6 +1328,22 @@ button:disabled {{ opacity: 0.48; cursor: not-allowed; }}
   padding: 14px 16px;
   margin-bottom: 16px;
 }}
+.runner-head {{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 11px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}}
+.runner-mode {{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}}
 .runner-grid {{
   display: flex;
   flex-wrap: wrap;
@@ -1729,7 +1755,7 @@ a.tag.mitre-link:hover {{
   box-shadow: var(--inner-hi);
   border-radius: 12px;
   padding: 18px 22px;
-  margin-bottom: 16px;
+  margin-bottom: 14px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1745,7 +1771,7 @@ a.tag.mitre-link:hover {{
 .portal-hero p {{
   margin: 0;
   color: var(--text-muted);
-  max-width: 720px;
+  max-width: 780px;
   font-size: 13px;
 }}
 .portal-kicker {{
@@ -1755,40 +1781,79 @@ a.tag.mitre-link:hover {{
   text-transform: uppercase;
   color: var(--text-dim);
 }}
-.portal-hero-actions {{
+
+/* Visibility Progress Hero Banner (QBR Win Attribution) */
+.visibility-banner {{
+  background: linear-gradient(135deg, var(--pass-soft) 0%, var(--bg-card) 72%);
+  border: 1px solid var(--pass-border);
+  box-shadow: var(--inner-hi);
+  border-radius: 11px;
+  padding: 15px 18px;
+  margin-bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}}
+.vis-banner-top {{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}}
+.vis-attr-group {{
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }}
-.verify-pill-btn {{
-  background: var(--pass-soft);
+.vis-kicker {{
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
   color: var(--pass);
-  border-color: var(--pass-border);
-  font-size: 12px;
-  font-weight: 700;
-  padding: 6px 11px;
 }}
-.verify-pill-btn.idle {{
-  background: var(--bg-well);
+.managed-pill {{
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  color: var(--text-sec);
+}}
+.managed-pill strong {{
+  color: var(--text);
+}}
+.vis-time-pill {{
+  font-size: 11.5px;
+  font-weight: 600;
   color: var(--text-muted);
-  border-color: var(--border-strong);
 }}
-.verify-pill-btn.rejected {{
-  background: var(--fail-soft);
-  color: var(--fail);
-  border-color: var(--fail-border);
+.vis-headline {{
+  font-size: clamp(16px, 1.9vw, 20px);
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--text);
+  line-height: 1.28;
 }}
-.cust-hero-grid {{
+.vis-subline {{
+  font-size: 12.5px;
+  color: var(--text-muted);
+}}
+
+/* Top-Level Assurance Grid: Devices Verified + Tamper-Proof Verification Seal */
+.cust-top-cards {{
   display: grid;
-  grid-template-columns: minmax(260px, 1fr) minmax(360px, 1.55fr);
+  grid-template-columns: minmax(280px, 1fr) minmax(320px, 1.15fr);
   gap: 14px;
-  margin-bottom: 16px;
+  margin-bottom: 14px;
 }}
 @media (max-width: 860px) {{
-  .cust-hero-grid {{ grid-template-columns: 1fr; }}
+  .cust-top-cards {{ grid-template-columns: 1fr; }}
 }}
-.fleet-card, .rollup-card {{
+.fleet-card, .seal-card, .rollup-card {{
   background: var(--bg-card);
   border: 1px solid var(--border);
   box-shadow: var(--inner-hi);
@@ -1799,27 +1864,75 @@ a.tag.mitre-link:hover {{
   justify-content: space-between;
   gap: 10px;
 }}
-.fleet-card-head, .rollup-card-head {{
+.seal-card {{
+  border-color: var(--border-strong);
+}}
+.rollup-card {{
+  margin-bottom: 16px;
+}}
+.fleet-card-head, .seal-card-head, .rollup-card-head {{
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
 }}
-.fleet-card h2, .rollup-card h2 {{
+.fleet-card h2, .seal-card h2, .rollup-card h2 {{
   margin: 0;
-  font-size: 14px;
+  font-size: 14.5px;
   letter-spacing: -0.015em;
 }}
-.fleet-ratio {{
-  font-size: 28px;
+.seal-card-kicker {{
+  font-size: 11px;
   font-weight: 800;
-  letter-spacing: -0.03em;
-  line-height: 1.15;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--sky);
+  margin-bottom: 2px;
 }}
-.fleet-sub {{
+.seal-card-copy {{
+  margin: 0;
   font-size: 12.5px;
   color: var(--text-muted);
+  line-height: 1.45;
+}}
+.seal-card-actions {{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}}
+.tech-proof-details {{
+  border-top: 1px solid var(--border);
+  padding-top: 9px;
+  margin-top: 2px;
+}}
+.tech-proof-details summary {{
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-sec);
+  user-select: none;
+}}
+.tech-proof-details summary:hover {{
+  color: var(--sky);
+}}
+.tech-proof-body {{
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}}
+.fleet-ratio {{
+  font-size: clamp(17px, 1.85vw, 21px);
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+}}
+.fleet-sub {{
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-top: 4px;
 }}
 .fleet-bar-wide {{
   width: 100%;
@@ -1834,7 +1947,7 @@ a.tag.mitre-link:hover {{
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
 }}
-@media (max-width: 560px) {{
+@media (max-width: 720px) {{
   .kpi-filter-grid {{ grid-template-columns: 1fr; }}
 }}
 .kpi-filter-btn {{
@@ -1859,13 +1972,13 @@ a.tag.mitre-link:hover {{
 .kpi-filter-btn.inc .tlbl {{ color: var(--inc); }}
 .kpi-filter-btn.fail .tlbl {{ color: var(--fail); }}
 .kpi-filter-btn .tlbl {{
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 800;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.01em;
+  line-height: 1.3;
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
 }}
 .kpi-filter-btn .tnum {{
   font-size: 26px;
@@ -1894,6 +2007,17 @@ a.tag.mitre-link:hover {{
   background: var(--fail-soft);
   box-shadow: 0 0 0 1px var(--fail);
 }}
+.cust-vpill {{
+  white-space: normal;
+  line-height: 1.3;
+  text-align: left;
+}}
+.cust-trans-line {{
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-sec);
+  margin-bottom: 4px;
+}}
 .filter-bar {{
   display: flex;
   flex-wrap: wrap;
@@ -1913,7 +2037,7 @@ a.tag.mitre-link:hover {{
   line-height: 1.45;
 }}
 
-/* Compact Cryptographic Match Seal Footer */
+/* Compact Cryptographic Match Seal Footer (MSSP View) */
 .match-seal-footer {{
   margin-top: 22px;
   background: var(--bg-card);
@@ -1992,20 +2116,23 @@ a.tag.mitre-link:hover {{
     max-width: 100% !important;
     padding: 0 0 26px !important;
   }}
-  .portal-hero {{
-    padding: 10px 12px !important;
-    margin-bottom: 10px !important;
+  .portal-hero, .visibility-banner {{
+    padding: 9px 12px !important;
+    margin-bottom: 8px !important;
   }}
-  .portal-hero h1 {{ font-size: 16px !important; }}
-  .cust-hero-grid {{
-    grid-template-columns: 1fr 1.5fr !important;
+  .portal-hero h1 {{ font-size: 15px !important; }}
+  .vis-headline {{ font-size: 13px !important; }}
+  .cust-top-cards {{
+    grid-template-columns: 1fr 1fr !important;
     gap: 8px !important;
-    margin-bottom: 10px !important;
+    margin-bottom: 8px !important;
   }}
-  .fleet-card, .rollup-card {{
+  .fleet-card, .seal-card, .rollup-card {{
     padding: 9px 11px !important;
+    margin-bottom: 8px !important;
   }}
-  .fleet-ratio, .kpi-filter-btn .tnum {{ font-size: 18px !important; }}
+  .fleet-ratio {{ font-size: 13.5px !important; }}
+  .kpi-filter-btn .tnum {{ font-size: 17px !important; }}
   .kpi-filter-btn {{ padding: 6px 8px !important; }}
   th, td {{ padding: 6px 9px !important; font-size: 9.5px !important; }}
   .eli5-title {{ font-size: 10.5px !important; }}
@@ -2041,7 +2168,6 @@ a.tag.mitre-link:hover {{
       </div>
       <span class="brand-name">VERIMETRY</span>
       <span class="brand-meta mono">v{safe_version} · 127.0.0.1</span>
-      <span id="priv-badge" class="priv-badge info">Checking host…</span>
     </div>
 
     <div class="perspective-switcher" role="tablist" aria-label="Control Plane Perspective">
@@ -2050,7 +2176,6 @@ a.tag.mitre-link:hover {{
     </div>
 
     <div class="topbar-utils">
-      <button type="button" class="btn-sm" id="btn-issue-copy" title="Copy anonymized 5-line Issue #1 report (zero hostnames, zero private keys)">Copy Issue #1 Summary</button>
       <button type="button" class="btn-sm" id="btn-theme">Executive Light</button>
     </div>
   </div>
@@ -2060,6 +2185,13 @@ a.tag.mitre-link:hover {{
   <!-- VIEW A: MSSP MULTI-TENANT COMMAND (DEFAULT) -->
   <section id="view-mssp" class="view-panel active" role="tabpanel" aria-labelledby="tab-mssp">
     <div class="runner-card">
+      <div class="runner-head">
+        <div class="runner-mode">
+          <span class="seal-kicker">Host Verification Mode</span>
+          <span id="priv-badge" class="priv-badge info">Limited Mode (Admin Required)</span>
+        </div>
+        <button type="button" class="btn-sm" id="btn-issue-copy" title="Copy anonymized 5-line Issue #1 report (zero hostnames, zero private keys)">Copy Issue #1 Summary</button>
+      </div>
       <div class="runner-grid">
         <div class="runner-inputs">
           <div class="field">
@@ -2077,7 +2209,7 @@ a.tag.mitre-link:hover {{
         </div>
         <div class="runner-actions">
           <button type="button" class="btn-primary" id="btn-run-assess">Run Live Assessment</button>
-          <button type="button" id="btn-relaunch-uac">Relaunch Elevated (UAC)</button>
+          <button type="button" id="btn-relaunch-uac">Run Full Verification (UAC)</button>
           <button type="button" id="btn-compare">Compare Before &rarr; After</button>
           <button type="button" class="btn-sm" id="btn-save-tenant" title="Run and save a separate signed bundle under tenants/ for this Customer Tenant">Save as Tenant Run</button>
         </div>
@@ -2089,14 +2221,14 @@ a.tag.mitre-link:hover {{
     </div>
 
     <section class="truth-card" aria-label="MSSP Telemetry Truth Bar">
-      <div class="mssp-scope-strip" aria-label="MSSP Fleet Scope">
+      <div class="mssp-scope-strip" aria-label="MSSP Device Scope">
         <div class="scope-left">
-          <span class="seal-kicker">Fleet Scope</span>
-          <strong id="mssp-fleet-ratio" class="mono">0 of 1 Hosts</strong>
-          <span id="mssp-fleet-badge" class="scope-badge idle">AWAITING RUN</span>
-          <span id="mssp-fleet-sub" class="truth-sub">Proving 100% of in-scope devices were checked</span>
+          <span class="seal-kicker">Inventory Scope</span>
+          <strong id="mssp-fleet-ratio" class="mono">Devices Verified: 0 of 1 Known (1 Unaccounted)</strong>
+          <span id="mssp-fleet-badge" class="scope-badge idle">AWAITING SNAPSHOT</span>
+          <span id="mssp-fleet-sub" class="truth-sub">Scope source: Local Host Inventory &middot; 0 Offline &middot; Point-in-time snapshot</span>
         </div>
-        <div class="scope-progress" role="img" aria-label="Fleet coverage progress">
+        <div class="scope-progress" role="img" aria-label="Verified devices progress">
           <div id="mssp-fleet-bar" class="scope-progress-fill" style="width:0%"></div>
         </div>
       </div>
@@ -2122,7 +2254,7 @@ a.tag.mitre-link:hover {{
           <div class="tdesc">Missing privilege, ACL, or audit policy — never treated as PASS</div>
         </div>
         <div class="truth-tile fail">
-          <div class="tlbl"><span>&#10005;</span> Confirmed FAIL</div>
+          <div class="tlbl"><span>&#10005;</span> Confirmed FAIL (Failed)</div>
           <div id="mssp-cnt-fail" class="tnum mono">0</div>
           <div class="tdesc">Prerequisites met, expected security telemetry absent</div>
         </div>
@@ -2147,6 +2279,35 @@ a.tag.mitre-link:hover {{
       <span>Data-driven control assurance mapping for QSA &amp; SOC audit packets · Click any MITRE ID for official docs</span>
     </div>
     <div id="crosswalk-container" class="table-wrap"></div>
+
+    <!-- MSSP Technical Cryptographic Match Seal Footer -->
+    <footer id="match-seal" class="match-seal-footer" aria-label="Cryptographic Match Seal">
+      <div class="seal-row">
+        <div class="seal-identity">
+          <span id="seal-status" class="seal-status idle">AWAITING RECEIPT</span>
+          <span class="seal-kicker">Cryptographic Match Seal</span>
+          <span id="seal-summary-sha" class="seal-compact-hash mono">SHA-256: —</span>
+        </div>
+        <div class="no-print" style="display:flex;gap:8px;flex-wrap:wrap">
+          <button type="button" class="btn-sm" id="btn-toggle-tamper">Inspect &amp; Simulate 1-Byte Tamper</button>
+          <button type="button" class="btn-sm" id="btn-copy-verify-cli">Copy Verify CLI</button>
+        </div>
+      </div>
+
+      <div id="tamper-drawer" class="tamper-drawer" aria-label="DSSE Signature Verifier and 1-Byte Tamper Trap">
+        <div class="seal-hashes" style="margin-top:0;padding-top:0;border-top:none;margin-bottom:10px">
+          <div class="hash-chip"><span class="hlbl">Receipt SHA-256</span><span id="seal-sha" class="hval mono">—</span></div>
+          <div class="hash-chip"><span class="hlbl">Ed25519 Key Fingerprint</span><span id="seal-fp" class="hval mono">—</span></div>
+          <div class="hash-chip"><span class="hlbl">Signed Artifact</span><span id="seal-artifact" class="hval mono">—</span></div>
+        </div>
+        <div class="tamper-controls">
+          <select id="tamper-receipt-select" aria-label="Select signed DSSE receipt to verify"></select>
+          <button type="button" class="btn-pass btn-sm" id="btn-verify-intact">Verify Intact Receipt</button>
+          <button type="button" class="btn-danger btn-sm" id="btn-verify-tamper">Simulate 1-Byte Tamper</button>
+        </div>
+        <div id="tamper-result" class="tamper-result" style="display:none"></div>
+      </div>
+    </footer>
   </section>
 
   <!-- VIEW B: CUSTOMER TRUST PORTAL (3-SECOND EXECUTIVE SCAN) -->
@@ -2155,61 +2316,106 @@ a.tag.mitre-link:hover {{
       <div>
         <div class="portal-kicker">Verified Endpoint Telemetry Assurance</div>
         <h1 id="portal-heading"><span id="portal-mssp">{safe_mssp_html}</span> — Verified Telemetry Portal for <span id="portal-client">{safe_client_html}</span></h1>
-        <p id="portal-subtitle">Executive telemetry readiness backed by the exact same signed receipt audited by your MSSP. Click any KPI number to filter, or click any row for technical details.</p>
-      </div>
-      <div class="portal-hero-actions no-print">
-        <button type="button" class="verify-pill-btn idle" id="btn-cust-verify-badge" title="Jump to Cryptographic Match Seal and verify receipt">&#10003; Receipt Verified (Ed25519)</button>
-        <button type="button" class="btn-primary" id="btn-export-pdf">Export 1-Page Executive PDF</button>
+        <p id="portal-subtitle">Read-only endpoint recording verification backed by a tamper-proof integrity receipt. Click any status tile below to filter checks, or click any row for plain-English context.</p>
       </div>
     </section>
 
-    <!-- Top Hero Row: Fleet Coverage + 3-Number Rollup -->
-    <div class="cust-hero-grid">
-      <section class="fleet-card" aria-label="Fleet Coverage">
+    <!-- Top-of-Page QBR Hero Banner: Visibility Progress + Provider Attribution -->
+    <section id="cust-visibility-banner" class="visibility-banner" aria-label="Visibility Progress">
+      <div class="vis-banner-top">
+        <div class="vis-attr-group">
+          <span class="vis-kicker">Visibility Progress</span>
+          <span class="managed-pill">Managed &amp; Verified by <strong id="cust-managed-by">{safe_mssp_html}</strong></span>
+        </div>
+        <span id="cust-updated-ago" class="vis-time-pill">Awaiting first check</span>
+      </div>
+      <div id="cust-visibility-headline" class="vis-headline">Visibility Progress: Awaiting Initial Verification Snapshot</div>
+      <div id="cust-visibility-sub" class="vis-subline">Point-in-time verification of active security recording across known in-scope devices.</div>
+    </section>
+
+    <!-- Top Assurance Cards: Devices Verified + Tamper-Proof Verification Seal -->
+    <div class="cust-top-cards">
+      <section class="fleet-card" aria-label="Devices Verified">
         <div class="fleet-card-head">
-          <h2>Fleet Coverage</h2>
-          <span id="cust-scope-badge" class="scope-badge idle">AWAITING RUN</span>
+          <h2>Devices Verified</h2>
+          <span id="cust-scope-badge" class="scope-badge idle">AWAITING SNAPSHOT</span>
         </div>
         <div>
-          <div id="cust-fleet-ratio" class="fleet-ratio mono">0 of 1 Hosts</div>
-          <div id="cust-fleet-sub" class="fleet-sub">0.0% of in-scope devices checked</div>
+          <div id="cust-fleet-ratio" class="fleet-ratio">Devices Verified: 0 of 1 Known (1 Unaccounted)</div>
+          <div id="cust-fleet-sub" class="fleet-sub">Scope source: Local Host Inventory &middot; 0 Offline &middot; Point-in-time snapshot</div>
         </div>
-        <div class="fleet-bar-wide" role="img" aria-label="In-scope host coverage bar">
+        <div class="fleet-bar-wide" role="img" aria-label="Known devices verified progress bar">
           <div id="cust-fleet-bar" class="scope-progress-fill" style="width:0%"></div>
         </div>
-        <div id="cust-fleet-meta" class="truth-sub">Run an assessment to prove in-scope host coverage.</div>
+        <div id="cust-fleet-meta" class="truth-sub">Point-in-time snapshot of known devices in workspace inventory.</div>
       </section>
 
-      <section class="rollup-card" aria-label="Customer Telemetry Status Rollup">
-        <div class="rollup-card-head">
-          <h2>Telemetry Status Rollup</h2>
-          <span id="cust-filter-hint" class="truth-sub">Click Clean, Blind, or Failed to filter</span>
+      <section id="cust-seal-card" class="seal-card" aria-label="Tamper-Proof Verification Seal">
+        <div class="seal-card-head">
+          <div>
+            <div class="seal-card-kicker">Cryptographic Integrity Receipt &middot; Tamper-Proof Seal</div>
+            <h2>Tamper-Proof Verification Seal</h2>
+          </div>
+          <span id="cust-seal-status" class="seal-status idle">Awaiting Receipt</span>
         </div>
-        <div id="cust-rollup-tiles" class="kpi-filter-grid">
-          <button type="button" class="kpi-filter-btn pass" data-verdict-filter="PASS" aria-pressed="false">
-            <span class="tlbl"><span>&#10003;</span> Clean</span>
-            <span id="cust-cnt-pass" class="tnum mono">0</span>
-            <span class="tdesc">Telemetry verified active</span>
-          </button>
-          <button type="button" class="kpi-filter-btn inc" data-verdict-filter="INCONCLUSIVE" aria-pressed="false">
-            <span class="tlbl"><span>&#9671;</span> Blind</span>
-            <span id="cust-cnt-inc" class="tnum mono">0</span>
-            <span class="tdesc">Needs elevation or policy</span>
-          </button>
-          <button type="button" class="kpi-filter-btn fail" data-verdict-filter="FAIL" aria-pressed="false">
-            <span class="tlbl"><span>&#10005;</span> Failed</span>
-            <span id="cust-cnt-fail" class="tnum mono">0</span>
-            <span class="tdesc">Confirmed visibility gap</span>
-          </button>
+        <p id="cust-seal-copy" class="seal-card-copy">Every finding in this portal is locked inside a signed integrity receipt. Altering even a single byte invalidates the seal immediately.</p>
+        <div class="seal-card-actions no-print">
+          <button type="button" class="btn-primary" id="btn-export-pdf">Export for Board / Underwriter (PDF)</button>
+          <button type="button" id="btn-cust-tamper-open">Verify Offline / Simulate 1-Byte Tamper</button>
         </div>
-        <div class="truth-bar" style="margin-bottom:0" role="img" aria-label="Customer three-way verdict bar">
-          <div id="cust-bar-pass" class="truth-seg pass" style="width:0%"></div>
-          <div id="cust-bar-inc" class="truth-seg inc" style="width:0%"></div>
-          <div id="cust-bar-fail" class="truth-seg fail" style="width:0%"></div>
-        </div>
-        <div id="cust-delta-strip" class="delta-strip" style="display:none"></div>
+        <details id="cust-tech-proof" class="tech-proof-details no-print">
+          <summary>Technical Proof Details</summary>
+          <div class="tech-proof-body">
+            <div class="seal-hashes" style="margin-top:0;padding-top:0;border-top:none">
+              <div class="hash-chip"><span class="hlbl">Algorithm</span><span class="hval mono">DSSE v1 &middot; Ed25519</span></div>
+              <div class="hash-chip"><span class="hlbl">Receipt SHA-256</span><span id="cust-proof-sha" class="hval mono">—</span></div>
+              <div class="hash-chip"><span class="hlbl">Ed25519 Key ID</span><span id="cust-proof-fp" class="hval mono">—</span></div>
+              <div class="hash-chip"><span class="hlbl">Artifact</span><span id="cust-proof-artifact" class="hval mono">—</span></div>
+            </div>
+            <div class="cmd-block">
+              <code id="cust-proof-cli" class="mono">python -m verimetry verify --receipt ".\\evidence\\receipt-etw-integrity.json" --public ".\\verimetry-key.pub.pem"</code>
+              <button type="button" class="btn-sm" id="btn-cust-copy-cli">Copy Verify CLI</button>
+            </div>
+            <div class="tamper-controls">
+              <select id="cust-tamper-select" aria-label="Select signed receipt to verify"></select>
+              <button type="button" class="btn-pass btn-sm" id="btn-cust-verify-intact">Verify Intact Receipt</button>
+              <button type="button" class="btn-danger btn-sm" id="btn-cust-verify-tamper">Simulate 1-Byte Tamper</button>
+            </div>
+            <div id="cust-tamper-result" class="tamper-result" style="display:none"></div>
+          </div>
+        </details>
       </section>
     </div>
+
+    <!-- 3-Number Telemetry Camera Status Rollup -->
+    <section class="rollup-card" aria-label="Customer Telemetry Status Rollup">
+      <div class="rollup-card-head">
+        <h2>Telemetry Recording Status</h2>
+        <span id="cust-filter-hint" class="truth-sub">Click any status tile to filter checks</span>
+      </div>
+      <div id="cust-rollup-tiles" class="kpi-filter-grid">
+        <button type="button" class="kpi-filter-btn pass" data-verdict-filter="PASS" aria-pressed="false">
+          <span class="tlbl"><span>&#10003;</span> Verified &amp; Recording</span>
+          <span id="cust-cnt-pass" class="tnum mono">0</span>
+          <span class="tdesc">Security logging confirmed active</span>
+        </button>
+        <button type="button" class="kpi-filter-btn inc" data-verdict-filter="INCONCLUSIVE" aria-pressed="false">
+          <span class="tlbl"><span>&#9671;</span> Verification Blocked (Access Needed)</span>
+          <span id="cust-cnt-inc" class="tnum mono">0</span>
+          <span class="tdesc">Needs elevated access to confirm</span>
+        </button>
+        <button type="button" class="kpi-filter-btn fail" data-verdict-filter="FAIL" aria-pressed="false">
+          <span class="tlbl"><span>&#10005;</span> Logging Inactive (Remediation Planned)</span>
+          <span id="cust-cnt-fail" class="tnum mono">0</span>
+          <span class="tdesc">Scheduled for logging policy update</span>
+        </button>
+      </div>
+      <div class="truth-bar" style="margin-bottom:0" role="img" aria-label="Customer three-way status bar">
+        <div id="cust-bar-pass" class="truth-seg pass" style="width:0%"></div>
+        <div id="cust-bar-inc" class="truth-seg inc" style="width:0%"></div>
+        <div id="cust-bar-fail" class="truth-seg fail" style="width:0%"></div>
+      </div>
+    </section>
 
     <div class="filter-bar">
       <div class="section-hdr" style="margin:0">
@@ -2228,35 +2434,6 @@ a.tag.mitre-link:hover {{
       <strong style="color:var(--text-sec)">Scope Note:</strong> {safe_scope_html}
     </div>
   </section>
-
-  <!-- Sleek Compact Cryptographic Match Seal Footer (On-Demand Inspect & 1-Byte Tamper Test) -->
-  <footer id="match-seal" class="match-seal-footer" aria-label="Cryptographic Match Seal">
-    <div class="seal-row">
-      <div class="seal-identity">
-        <span id="seal-status" class="seal-status idle">AWAITING RECEIPT</span>
-        <span class="seal-kicker">Cryptographic Match Seal</span>
-        <span id="seal-summary-sha" class="seal-compact-hash mono">SHA-256: —</span>
-      </div>
-      <div class="no-print" style="display:flex;gap:8px;flex-wrap:wrap">
-        <button type="button" class="btn-sm" id="btn-toggle-tamper">Inspect &amp; Simulate 1-Byte Tamper</button>
-        <button type="button" class="btn-sm" id="btn-copy-verify-cli">Copy Verify CLI</button>
-      </div>
-    </div>
-
-    <div id="tamper-drawer" class="tamper-drawer" aria-label="DSSE Signature Verifier and 1-Byte Tamper Trap">
-      <div class="seal-hashes" style="margin-top:0;padding-top:0;border-top:none;margin-bottom:10px">
-        <div class="hash-chip"><span class="hlbl">Receipt SHA-256</span><span id="seal-sha" class="hval mono">—</span></div>
-        <div class="hash-chip"><span class="hlbl">Ed25519 Key Fingerprint</span><span id="seal-fp" class="hval mono">—</span></div>
-        <div class="hash-chip"><span class="hlbl">Signed Artifact</span><span id="seal-artifact" class="hval mono">—</span></div>
-      </div>
-      <div class="tamper-controls">
-        <select id="tamper-receipt-select" aria-label="Select signed DSSE receipt to verify"></select>
-        <button type="button" class="btn-pass btn-sm" id="btn-verify-intact">Verify Intact Receipt</button>
-        <button type="button" class="btn-danger btn-sm" id="btn-verify-tamper">Simulate 1-Byte Tamper</button>
-      </div>
-      <div id="tamper-result" class="tamper-result" style="display:none"></div>
-    </div>
-  </footer>
 
   <footer class="print-crypto-footer">
     <span>Verimetry v{safe_version} · Read-Only DSSE v1 Ed25519 Proof</span>
@@ -2338,17 +2515,153 @@ a.tag.mitre-link:hover {{
     return '<span class="vpill ' + cls + '">' + verdictGlyph(u) + ' ' + esc(u) + '</span>';
   }}
 
+  function msspPrivilegeLabel(host) {{
+    if (!host) return "Limited Mode (Admin Required)";
+    if (host.mssp_badge_text) return host.mssp_badge_text;
+    if (host.mode === "elevated" || host.is_admin) return "Full System Verification";
+    if (host.mode === "standard") return "Limited Mode (Admin Required)";
+    return host.badge_text || "Limited Mode (Admin Required)";
+  }}
+
   function execStatusLabel(v) {{
     const u = String(v || "INCONCLUSIVE").toUpperCase();
-    if (u === "PASS") return "Clean";
-    if (u === "FAIL") return "Failed";
-    return "Blind";
+    if (u === "PASS") return "Verified & Recording";
+    if (u === "FAIL") return "Logging Inactive (Remediation Planned)";
+    return "Verification Blocked (Access Needed)";
+  }}
+
+  function execPriorStatusLabel(v) {{
+    const u = String(v || "INCONCLUSIVE").toUpperCase();
+    if (u === "PASS") return "Verified & Recording";
+    if (u === "FAIL") return "Logging Inactive";
+    return "Blind Spot";
   }}
 
   function execStatusPillHtml(v) {{
     const u = String(v || "INCONCLUSIVE").toUpperCase();
     const cls = u === "PASS" ? "pass" : (u === "FAIL" ? "fail" : "inconclusive");
-    return '<span class="vpill ' + cls + '">' + verdictGlyph(u) + ' ' + execStatusLabel(u) + '</span>';
+    return '<span class="vpill cust-vpill ' + cls + '">' + verdictGlyph(u) + ' ' + esc(execStatusLabel(u)) + '</span>';
+  }}
+
+  function execTransitionHtml(beforeVerdict, afterVerdict) {{
+    if (!beforeVerdict) return "";
+    const b = String(beforeVerdict).toUpperCase();
+    const a = String(afterVerdict || "INCONCLUSIVE").toUpperCase();
+    if (b === a) return "";
+    const arrow = '<div class="cust-trans-line">' + esc(execPriorStatusLabel(b)) + ' &rarr; ' + esc(execStatusLabel(a)) + '</div>';
+    if (a === "PASS") {{
+      return arrow + '<div style="margin-bottom:5px"><span class="tag soc2">Fixed &middot; Improved since last check</span></div>';
+    }}
+    return arrow;
+  }}
+
+  function formatWholePctFromBps(bps, fallbackStr) {{
+    if (typeof bps === "number" && Number.isFinite(bps)) {{
+      return Math.round(bps / 100) + "%";
+    }}
+    const parsed = parseFloat(String(fallbackStr || "0").replace("%", ""));
+    return (Number.isFinite(parsed) ? Math.round(parsed) : 0) + "%";
+  }}
+
+  function parseSecondsFromMetrics(m) {{
+    if (!m) return null;
+    if (typeof m.elapsed_ms === "number" && Number.isFinite(m.elapsed_ms)) {{
+      return Math.max(0, m.elapsed_ms / 1000);
+    }}
+    if (typeof m.elapsed_seconds === "number" && Number.isFinite(m.elapsed_seconds)) {{
+      return Math.max(0, m.elapsed_seconds);
+    }}
+    const h = String(m.elapsed_human || "").trim();
+    if (h) {{
+      let total = 0;
+      let matched = false;
+      const dMatch = h.match(/(\\d+)\\s*d/i);
+      const hMatch = h.match(/(\\d+)\\s*h/i);
+      const mMatch = h.match(/(\\d+)\\s*m(?!s)/i);
+      const sMatch = h.match(/(\\d+)\\s*s/i);
+      if (dMatch) {{ total += Number(dMatch[1]) * 86400; matched = true; }}
+      if (hMatch) {{ total += Number(hMatch[1]) * 3600; matched = true; }}
+      if (mMatch) {{ total += Number(mMatch[1]) * 60; matched = true; }}
+      if (sMatch) {{ total += Number(sMatch[1]); matched = true; }}
+      if (matched) return total;
+    }}
+    return null;
+  }}
+
+  function formatElapsedPlain(m) {{
+    const secs = parseSecondsFromMetrics(m);
+    if (secs === null || secs < 45) return "Time since last check: < 1 minute";
+    const mins = Math.max(1, Math.round(secs / 60));
+    if (mins < 60) {{
+      return "Time since last check: " + mins + (mins === 1 ? " minute" : " minutes");
+    }}
+    const hrs = Math.round(mins / 60);
+    if (hrs < 48) {{
+      return "Time since last check: " + hrs + (hrs === 1 ? " hour" : " hours");
+    }}
+    const days = Math.round(hrs / 24);
+    return "Time since last check: " + days + (days === 1 ? " day" : " days");
+  }}
+
+  function formatUpdatedAgo(isoStr, m) {{
+    if (m) {{
+      const secs = parseSecondsFromMetrics(m);
+      if (secs !== null) {{
+        if (secs < 45) return "Updated just now";
+        const mins = Math.max(1, Math.round(secs / 60));
+        if (mins < 60) return "Updated " + mins + (mins === 1 ? " min ago" : " mins ago");
+        const hrs = Math.round(mins / 60);
+        if (hrs < 48) return "Updated " + hrs + (hrs === 1 ? " hr ago" : " hrs ago");
+        const days = Math.round(hrs / 24);
+        return "Updated " + days + (days === 1 ? " day ago" : " days ago");
+      }}
+    }}
+    if (!isoStr) return "Awaiting first check";
+    const ts = Date.parse(isoStr);
+    if (!Number.isFinite(ts)) return "Point-in-time snapshot";
+    const diffSec = Math.max(0, Math.round((Date.now() - ts) / 1000));
+    if (diffSec < 45) return "Updated just now";
+    const mins = Math.max(1, Math.round(diffSec / 60));
+    if (mins < 60) return "Updated " + mins + (mins === 1 ? " min ago" : " mins ago");
+    const hrs = Math.round(mins / 60);
+    if (hrs < 48) return "Updated " + hrs + (hrs === 1 ? " hr ago" : " hrs ago");
+    const days = Math.round(hrs / 24);
+    return "Updated " + days + (days === 1 ? " day ago" : " days ago");
+  }}
+
+  function computeVisibilityProgress(m) {{
+    const bInc = Number(m.before_inconclusive_count || 0);
+    const aInc = Number(m.after_inconclusive_count || 0);
+    const bFail = Number(m.before_fail_count || 0);
+    const aFail = Number(m.after_fail_count || 0);
+    const hardened = Number(m.hardened_to_pass_count || 0);
+    const reopened = Number(m.regression_count || 0);
+
+    let totalGaps = bInc;
+    let closedGaps = Math.max(0, bInc - aInc);
+    if (hardened > 0 || (bInc === 0 && bFail > 0)) {{
+      totalGaps = bInc + bFail;
+      const afterGaps = aInc + aFail;
+      closedGaps = Math.max(0, totalGaps - afterGaps);
+    }}
+    const pct = totalGaps > 0 ? Math.round((closedGaps / totalGaps) * 100) : 100;
+    return {{
+      closedGaps: closedGaps,
+      totalGaps: totalGaps,
+      pct: pct,
+      reopened: reopened,
+      headline: "Visibility Progress: " + closedGaps + " of " + totalGaps + " Gaps Closed (" + pct + "%) \\u00b7 " + reopened + " Reopened",
+    }};
+  }}
+
+  function formatDevicesVerifiedLine(checked, expected) {{
+    const unaccounted = Math.max(0, expected - checked);
+    return "Devices Verified: " + checked + " of " + expected + " Known (" + unaccounted + " Unaccounted)";
+  }}
+
+  function formatScopeSourceSubline(checked, expected) {{
+    const offline = checked > 0 ? Math.max(0, expected - checked) : 0;
+    return "Scope source: Local Host Inventory \\u00b7 " + offline + " Offline \\u00b7 Point-in-time snapshot";
   }}
 
   function setStatus(msg, kind) {{
@@ -2360,7 +2673,16 @@ a.tag.mitre-link:hover {{
 
   function setBusy(flag) {{
     state.busy = flag;
-    ["btn-run-assess", "btn-relaunch-uac", "btn-compare", "btn-save-tenant", "btn-verify-intact", "btn-verify-tamper"].forEach(function(id) {{
+    [
+      "btn-run-assess",
+      "btn-relaunch-uac",
+      "btn-compare",
+      "btn-save-tenant",
+      "btn-verify-intact",
+      "btn-verify-tamper",
+      "btn-cust-verify-intact",
+      "btn-cust-verify-tamper"
+    ].forEach(function(id) {{
       const btn = document.getElementById(id);
       if (btn) btn.disabled = flag;
     }});
@@ -2374,21 +2696,21 @@ a.tag.mitre-link:hover {{
     if (uacBtn) {{
       if (!st.host.is_windows) {{
         uacBtn.disabled = true;
-        uacBtn.title = "UAC elevation is available on Windows hosts";
+        uacBtn.title = "Full Verification (UAC) is available on Windows hosts";
       }} else if (st.host.is_admin) {{
         uacBtn.disabled = true;
-        uacBtn.title = "Already running elevated as Administrator";
+        uacBtn.title = "Full System Verification is already active";
       }} else {{
         uacBtn.disabled = state.busy;
-        uacBtn.title = "Prompt Windows UAC to relaunch elevated and unlock hidden checks";
+        uacBtn.title = "Prompt Windows UAC to run Full System Verification and unlock gated checks";
       }}
     }}
     const cmpBtn = document.getElementById("btn-compare");
     if (cmpBtn) {{
       cmpBtn.disabled = state.busy || !st.can_compare;
       cmpBtn.title = st.can_compare
-        ? "Compare baseline vs. elevated evidence and sign a DSSE delta receipt"
-        : "Run both baseline and elevated assessments to enable Before -> After delta comparison";
+        ? "Compare baseline vs. full verification evidence and sign a DSSE delta receipt"
+        : "Run both baseline and full verification assessments to enable Before -> After delta comparison";
     }}
   }}
 
@@ -2438,6 +2760,12 @@ a.tag.mitre-link:hover {{
     return {{ checked_hosts: bundle ? 1 : 0, expected_hosts: state.expectedHosts || 1, coverage_pct: bundle ? 100.0 : 0.0 }};
   }}
 
+  function buildVerifyCliCommand() {{
+    const rec = state.boundReceiptPath || ".\\\\evidence\\\\receipt-etw-integrity.json";
+    const pub = state.boundPubPath || ".\\\\verimetry-key.pub.pem";
+    return 'python -m verimetry verify --receipt "' + rec + '" --public "' + pub + '"' + (state.boundSha ? (' # SHA-256: ' + state.boundSha) : '');
+  }}
+
   function bindReceiptToSeal(receiptPath, pubPath, sha, fp, artifactLabel, statusText, statusClass) {{
     state.boundReceiptPath = receiptPath || null;
     state.boundPubPath = pubPath || null;
@@ -2450,45 +2778,113 @@ a.tag.mitre-link:hover {{
     const fpEl = document.getElementById("seal-fp");
     const artEl = document.getElementById("seal-artifact");
     const stEl = document.getElementById("seal-status");
-    const custBadge = document.getElementById("btn-cust-verify-badge");
+    const custStEl = document.getElementById("cust-seal-status");
+    const custShaEl = document.getElementById("cust-proof-sha");
+    const custFpEl = document.getElementById("cust-proof-fp");
+    const custArtEl = document.getElementById("cust-proof-artifact");
+    const custCliEl = document.getElementById("cust-proof-cli");
     const pSha = document.getElementById("print-sha");
     const pFp = document.getElementById("print-fp");
 
-    shaEl.textContent = sha ? shortHash(sha, 32) : "—";
-    shaEl.title = sha || "";
+    if (shaEl) {{
+      shaEl.textContent = sha ? shortHash(sha, 32) : "\\u2014";
+      shaEl.title = sha || "";
+    }}
     if (sumShaEl) {{
-      sumShaEl.textContent = sha ? ("SHA-256: " + shortHash(sha, 14)) : "SHA-256: —";
+      sumShaEl.textContent = sha ? ("SHA-256: " + shortHash(sha, 14)) : "SHA-256: \\u2014";
       sumShaEl.title = sha || "";
     }}
-    fpEl.textContent = fp ? shortHash(fp, 28) : "—";
-    fpEl.title = fp || "";
-    artEl.textContent = artifactLabel || "—";
-    artEl.title = receiptPath || "";
+    if (fpEl) {{
+      fpEl.textContent = fp ? shortHash(fp, 28) : "\\u2014";
+      fpEl.title = fp || "";
+    }}
+    if (artEl) {{
+      artEl.textContent = artifactLabel || "\\u2014";
+      artEl.title = receiptPath || "";
+    }}
 
     const cls = statusClass || (sha ? "valid" : "idle");
     const label = statusText || (sha ? "Receipt Verified (Ed25519)" : "AWAITING RECEIPT");
-    stEl.textContent = label;
-    stEl.className = "seal-status " + cls;
-
-    if (custBadge) {{
-      custBadge.className = "verify-pill-btn " + cls;
-      custBadge.textContent = cls === "valid"
-        ? "\\u2713 Receipt Verified (Ed25519)"
-        : (cls === "rejected" ? "\\u2715 Receipt Verification Failed" : "\\u25c7 Verify Receipt (Ed25519)");
+    if (stEl) {{
+      stEl.textContent = label;
+      stEl.className = "seal-status " + cls;
     }}
 
-    if (pSha) pSha.textContent = sha || "—";
-    if (pFp) pFp.textContent = fp || "—";
+    if (custStEl) {{
+      custStEl.className = "seal-status " + cls;
+      custStEl.textContent = cls === "valid"
+        ? "\\u2713 Seal Intact & Verified"
+        : (cls === "rejected" ? "\\u2715 Tamper Trap Triggered (Blocked)" : "Awaiting Receipt");
+    }}
+    if (custShaEl) {{
+      custShaEl.textContent = sha ? shortHash(sha, 24) : "\\u2014";
+      custShaEl.title = sha || "";
+    }}
+    if (custFpEl) {{
+      custFpEl.textContent = fp ? shortHash(fp, 20) : "\\u2014";
+      custFpEl.title = fp || "";
+    }}
+    if (custArtEl) {{
+      custArtEl.textContent = artifactLabel || "\\u2014";
+      custArtEl.title = receiptPath || "";
+    }}
+    if (custCliEl) {{
+      custCliEl.textContent = buildVerifyCliCommand();
+    }}
 
-    const sel = document.getElementById("tamper-receipt-select");
-    if (sel && receiptPath) {{
-      for (let i = 0; i < sel.options.length; i++) {{
-        if (sel.options[i].value === receiptPath) {{
-          sel.selectedIndex = i;
-          break;
+    if (pSha) pSha.textContent = sha || "\\u2014";
+    if (pFp) pFp.textContent = fp || "\\u2014";
+
+    ["tamper-receipt-select", "cust-tamper-select"].forEach(function(selId) {{
+      const sel = document.getElementById(selId);
+      if (sel && receiptPath) {{
+        for (let i = 0; i < sel.options.length; i++) {{
+          if (sel.options[i].value === receiptPath) {{
+            sel.selectedIndex = i;
+            break;
+          }}
         }}
       }}
+    }});
+  }}
+
+  function renderVisibilityBanner(bundle) {{
+    const managedEl = document.getElementById("cust-managed-by");
+    const updatedEl = document.getElementById("cust-updated-ago");
+    const headEl = document.getElementById("cust-visibility-headline");
+    const subEl = document.getElementById("cust-visibility-sub");
+    if (managedEl) managedEl.textContent = state.mssp || "SecValMSSP";
+    if (!headEl || !subEl || !updatedEl) return;
+
+    if (!bundle || !bundle.checks || !bundle.checks.length) {{
+      updatedEl.textContent = "Awaiting first check";
+      headEl.textContent = "Visibility Progress: Awaiting Initial Verification Snapshot";
+      subEl.textContent = "Point-in-time verification of active security recording across known in-scope devices.";
+      return;
     }}
+
+    if (bundle.metrics) {{
+      const vp = computeVisibilityProgress(bundle.metrics);
+      const bCov = formatWholePctFromBps(bundle.metrics.before_coverage_bps, bundle.metrics.before_coverage_pct_str);
+      const aCov = formatWholePctFromBps(bundle.metrics.after_coverage_bps, bundle.metrics.after_coverage_pct_str);
+      updatedEl.textContent = formatUpdatedAgo(bundle.created_at, bundle.metrics);
+      headEl.textContent = vp.headline;
+      subEl.textContent = formatElapsedPlain(bundle.metrics) + " \\u00b7 Active recording coverage: " + bCov + " \\u2192 " + aCov;
+      return;
+    }}
+
+    const counts = bundle.counts || {{ PASS: 0, INCONCLUSIVE: 0, FAIL: 0 }};
+    const p = Number(counts.PASS || 0);
+    const inc = Number(counts.INCONCLUSIVE || 0);
+    const f = Number(counts.FAIL || 0);
+    const tot = Math.max(p + inc + f, 1);
+    const pct = Math.round((p / tot) * 100);
+    const openGaps = inc + f;
+    updatedEl.textContent = formatUpdatedAgo(bundle.created_at, null);
+    headEl.textContent = "Visibility Progress: " + p + " of " + (p + inc + f) + " Controls Verified & Recording (" + pct + "%)";
+    subEl.textContent = openGaps === 0
+      ? "All evaluated endpoint logging controls are actively recording with zero open visibility gaps."
+      : (openGaps + (openGaps === 1 ? " visibility gap tracked" : " visibility gaps tracked") + " \\u00b7 Run a follow-up check after policy or access updates to measure gap closure.");
   }}
 
   function renderFleetScopePanels(bundle) {{
@@ -2496,16 +2892,17 @@ a.tag.mitre-link:hover {{
     const checked = Number(scope.checked_hosts || 0);
     const expected = Number(scope.expected_hosts || 1);
     const pct = Number(scope.coverage_pct || 0);
-    const pctStr = pct.toFixed(pct % 1 === 0 ? 0 : 1) + "%";
-    const ratioText = checked + " of " + expected + (expected === 1 ? " Host" : " Hosts");
+    const unaccounted = Math.max(0, expected - checked);
+    const devicesLine = formatDevicesVerifiedLine(checked, expected);
+    const scopeSubline = formatScopeSourceSubline(checked, expected);
 
-    let badgeText = "AWAITING RUN";
+    let badgeText = "AWAITING SNAPSHOT";
     let badgeCls = "idle";
-    if (checked > 0 && checked >= expected) {{
-      badgeText = "100% IN-SCOPE";
+    if (checked > 0 && unaccounted === 0) {{
+      badgeText = "ALL KNOWN VERIFIED";
       badgeCls = "full";
     }} else if (checked > 0) {{
-      badgeText = pctStr + " PARTIAL SCOPE";
+      badgeText = unaccounted + " UNACCOUNTED";
       badgeCls = "partial";
     }}
 
@@ -2513,18 +2910,14 @@ a.tag.mitre-link:hover {{
     const mBadge = document.getElementById("mssp-fleet-badge");
     const mSub = document.getElementById("mssp-fleet-sub");
     const mBar = document.getElementById("mssp-fleet-bar");
-    if (mRatio) mRatio.textContent = ratioText;
+    if (mRatio) mRatio.textContent = devicesLine;
     if (mBadge) {{
       mBadge.textContent = badgeText;
       mBadge.className = "scope-badge " + badgeCls;
     }}
-    if (mSub) {{
-      mSub.textContent = checked > 0
-        ? (pctStr + " of in-scope devices cryptographically checked")
-        : "Run an assessment to prove 100% of in-scope devices were checked";
-    }}
+    if (mSub) mSub.textContent = scopeSubline;
     if (mBar) {{
-      mBar.style.width = Math.max(0, Math.min(100, pct)).toFixed(1) + "%";
+      mBar.style.width = Math.max(0, Math.min(100, pct)).toFixed(0) + "%";
       mBar.className = "scope-progress-fill" + (badgeCls === "partial" ? " partial" : "");
     }}
 
@@ -2533,23 +2926,21 @@ a.tag.mitre-link:hover {{
     const cSub = document.getElementById("cust-fleet-sub");
     const cBar = document.getElementById("cust-fleet-bar");
     const cMeta = document.getElementById("cust-fleet-meta");
-    if (cRatio) cRatio.textContent = ratioText;
+    if (cRatio) cRatio.textContent = devicesLine;
     if (cBadge) {{
       cBadge.textContent = badgeText;
       cBadge.className = "scope-badge " + badgeCls;
     }}
-    if (cSub) {{
-      cSub.textContent = pctStr + " of in-scope devices checked (" + checked + " / " + expected + ")";
-    }}
+    if (cSub) cSub.textContent = scopeSubline;
     if (cBar) {{
-      cBar.style.width = Math.max(0, Math.min(100, pct)).toFixed(1) + "%";
+      cBar.style.width = Math.max(0, Math.min(100, pct)).toFixed(0) + "%";
       cBar.className = "scope-progress-fill" + (badgeCls === "partial" ? " partial" : "");
     }}
     if (cMeta) {{
       if (bundle) {{
-        cMeta.textContent = "Active target: " + (bundle.host || bundle.label) + (bundle.created_at ? (" · " + bundle.created_at.slice(0, 19).replace("T", " ") + " UTC") : "");
+        cMeta.textContent = "Verified host: " + (bundle.host || bundle.label) + (bundle.created_at ? (" \\u00b7 " + bundle.created_at.slice(0, 19).replace("T", " ") + " UTC") : "");
       }} else {{
-        cMeta.textContent = "Run an assessment to prove in-scope host coverage.";
+        cMeta.textContent = "Point-in-time snapshot of known devices in workspace inventory.";
       }}
     }}
   }}
@@ -2568,21 +2959,25 @@ a.tag.mitre-link:hover {{
       document.getElementById(prefix + "-bar-pass").style.width = ((p / total) * 100).toFixed(2) + "%";
       document.getElementById(prefix + "-bar-inc").style.width = ((i / total) * 100).toFixed(2) + "%";
       document.getElementById(prefix + "-bar-fail").style.width = ((f / total) * 100).toFixed(2) + "%";
+    }});
 
-      const deltaEl = document.getElementById(prefix + "-delta-strip");
+    const msspDeltaEl = document.getElementById("mssp-delta-strip");
+    if (msspDeltaEl) {{
       if (bundle && bundle.metrics) {{
         const m = bundle.metrics;
-        deltaEl.style.display = "flex";
-        deltaEl.innerHTML =
-          '<span class="delta-pill"><b>Coverage:</b> <span class="mono">' + esc(m.before_coverage_pct_str || "0%") + ' &rarr; ' + esc(m.after_coverage_pct_str || "0%") + '</span></span>' +
-          '<span class="delta-pill"><b>Blind Burn-Down:</b> <span class="mono">' + esc(m.before_inconclusive_count) + ' &rarr; ' + esc(m.after_inconclusive_count) + ' (' + esc(m.inconclusive_burndown_pct_str || "0%") + ')</span></span>' +
-          '<span class="delta-pill"><b>Regressions:</b> <span class="mono">' + esc(m.regression_count || 0) + '</span></span>' +
-          '<span class="delta-pill"><b>Elapsed &Delta;t:</b> <span class="mono">' + esc(m.elapsed_human || "n/a") + '</span></span>';
+        const vp = computeVisibilityProgress(m);
+        const bCov = formatWholePctFromBps(m.before_coverage_bps, m.before_coverage_pct_str);
+        const aCov = formatWholePctFromBps(m.after_coverage_bps, m.after_coverage_pct_str);
+        msspDeltaEl.style.display = "flex";
+        msspDeltaEl.innerHTML =
+          '<span class="delta-pill"><b>' + esc(vp.headline) + '</b></span>' +
+          '<span class="delta-pill"><b>Active Coverage:</b> <span class="mono">' + esc(bCov) + ' &rarr; ' + esc(aCov) + '</span></span>' +
+          '<span class="delta-pill">' + esc(formatElapsedPlain(m)) + '</span>';
       }} else {{
-        deltaEl.style.display = "none";
-        deltaEl.innerHTML = "";
+        msspDeltaEl.style.display = "none";
+        msspDeltaEl.innerHTML = "";
       }}
-    }});
+    }}
 
     // Sync active filter state on Customer KPI tiles
     const tileBtns = document.querySelectorAll("#cust-rollup-tiles .kpi-filter-btn");
@@ -2627,8 +3022,8 @@ a.tag.mitre-link:hover {{
               '<span class="vpill inconclusive">&#9671; ' + esc(c.INCONCLUSIVE || 0) + '</span>' +
               '<span class="vpill fail">&#10005; ' + esc(c.FAIL || 0) + '</span>' +
           '</div></td>' +
-          '<td><div class="tags-row">' + (mitreTags || '<span class="tag">—</span>') + '</div></td>' +
-          '<td><div class="tags-row">' + (pciTags || '<span class="tag">—</span>') + '</div></td>' +
+          '<td><div class="tags-row">' + (mitreTags || '<span class="tag">&mdash;</span>') + '</div></td>' +
+          '<td><div class="tags-row">' + (pciTags || '<span class="tag">&mdash;</span>') + '</div></td>' +
           '<td class="mono" style="font-size:11.5px;color:var(--text-muted)" title="' + esc(b.receipt_sha256) + '">' + esc(shortHash(b.receipt_sha256, 16)) + '</td>' +
         '</tr>'
       );
@@ -2695,7 +3090,7 @@ a.tag.mitre-link:hover {{
             '</div>';
         }} else if (v === "INCONCLUSIVE") {{
           drawerBody =
-            '<div class="inc-callout"><b>Why Inconclusive (Missing Precondition — Never Treat as PASS):</b> ' + esc(rem.why_inconclusive || "") + '</div>';
+            '<div class="inc-callout"><b>Why Inconclusive (Missing Precondition &mdash; Never Treat as PASS):</b> ' + esc(rem.why_inconclusive || "") + '</div>';
         }} else {{
           drawerBody =
             '<div class="remed-box">' +
@@ -2721,7 +3116,7 @@ a.tag.mitre-link:hover {{
             apiLine +
             drawerBody +
             '<div style="margin-top:9px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;color:var(--text-dim)">' +
-              '<span class="mono">Reason Codes: ' + esc((chk.reason_codes || []).join(", ") || "none") + ' · SHA-256: ' + esc(shortHash(chk.receipt_sha256, 20)) + '</span>' +
+              '<span class="mono">Reason Codes: ' + esc((chk.reason_codes || []).join(", ") || "none") + ' &middot; SHA-256: ' + esc(shortHash(chk.receipt_sha256, 20)) + '</span>' +
               bindBtn +
             '</div>' +
           '</td></tr>'
@@ -2784,6 +3179,7 @@ a.tag.mitre-link:hover {{
   function renderCustomerPortal(bundle) {{
     document.getElementById("portal-mssp").textContent = state.mssp || "SecValMSSP";
     document.getElementById("portal-client").textContent = (bundle && bundle.tenant) || state.client || "Customer";
+    renderVisibilityBanner(bundle);
 
     const tableEl = document.getElementById("customer-table-container");
     const filterLbl = document.getElementById("cust-active-filter-label");
@@ -2830,9 +3226,7 @@ a.tag.mitre-link:hover {{
       const mitreLinks = (chk.mitre_techniques || []).map(function(t) {{
         return mitreLinkHtml(t);
       }}).join("");
-      const beforeNote = chk.before_verdict
-        ? '<div class="mono" style="font-size:10.5px;color:var(--text-dim);margin-bottom:3px">' + esc(execStatusLabel(chk.before_verdict)) + ' &rarr;</div>'
-        : '';
+      const beforeNote = execTransitionHtml(chk.before_verdict, v);
 
       rows.push(
         '<tr class="clickable" data-cust-check-id="' + esc(chk.test_id) + '">' +
@@ -2853,9 +3247,9 @@ a.tag.mitre-link:hover {{
         try {{ rawEvidenceText = JSON.stringify(obsObj, null, 2); }} catch (e) {{ rawEvidenceText = String(obsObj); }}
         const remNote = v === "INCONCLUSIVE"
           ? (rem.why_inconclusive || chk.rationale)
-          : (v === "FAIL" ? ((rem.gpo_path ? (rem.gpo_path + " · ") : "") + (rem.cmd || chk.rationale)) : (rem.blocker || chk.rationale));
+          : (v === "FAIL" ? ((rem.gpo_path ? (rem.gpo_path + " \\u00b7 ") : "") + (rem.cmd || chk.rationale)) : (rem.blocker || chk.rationale));
         const verifyBtn = chk.receipt_path
-          ? '<button type="button" class="btn-sm" data-cust-bind-idx="' + String(origIdx) + '">Verify This Receipt</button>'
+          ? '<button type="button" class="btn-sm" data-cust-bind-idx="' + String(origIdx) + '">Inspect Proof in Verification Seal</button>'
           : '';
 
         rows.push(
@@ -2867,8 +3261,8 @@ a.tag.mitre-link:hover {{
             '<div class="tech-meta-grid">' +
               '<div><div class="kv-lbl">Technical Check ID</div><div class="kv-val mono">' + esc(chk.test_id) + (chk.rule_version ? (' (' + esc(chk.rule_version) + ')') : '') + '</div></div>' +
               '<div><div class="kv-lbl">Win32 API / OS Telemetry Queried</div><div class="kv-val mono">' + esc(chk.win32_api || "Read-only Windows telemetry query") + '</div></div>' +
-              '<div><div class="kv-lbl">Observed Evidence Rule</div><div class="kv-val">' + esc(chk.rationale || "—") + '</div></div>' +
-              '<div><div class="kv-lbl">Remediation / Next Step</div><div class="kv-val">' + esc(remNote || "—") + '</div></div>' +
+              '<div><div class="kv-lbl">Observed Evidence Rule</div><div class="kv-val">' + esc(chk.rationale || "\\u2014") + '</div></div>' +
+              '<div><div class="kv-lbl">Remediation / Next Step</div><div class="kv-val">' + esc(remNote || "\\u2014") + '</div></div>' +
             '</div>' +
             '<details class="raw-evidence-details">' +
               '<summary>Inspect Raw Telemetry Evidence &amp; Reason Codes (' + esc((chk.reason_codes || []).join(", ") || "none") + ')</summary>' +
@@ -2885,32 +3279,35 @@ a.tag.mitre-link:hover {{
 
     tableEl.innerHTML =
       '<table><thead><tr>' +
-        '<th style="width:45%">Plain-English Risk (ELI5)</th>' +
-        '<th style="width:15%">Status</th>' +
-        '<th style="width:40%">Compliance &amp; Framework</th>' +
+        '<th style="width:43%">Plain-English Risk (ELI5)</th>' +
+        '<th style="width:21%">Status</th>' +
+        '<th style="width:36%">Compliance &amp; Framework</th>' +
       '</tr></thead><tbody>' + rows.join("") + '</tbody></table>';
   }}
 
   function populateTamperSelect() {{
-    const sel = document.getElementById("tamper-receipt-select");
     const receipts = (state.status && state.status.receipts) || [];
-    if (!receipts.length) {{
-      sel.innerHTML = '<option value="">No signed receipts in workspace yet</option>';
-      return;
-    }}
-    const prev = state.boundReceiptPath || sel.value;
-    sel.innerHTML = receipts.map(function(r) {{
-      return '<option value="' + esc(r.receipt_path) + '" data-pub="' + esc(r.public_key_path || "") + '">' +
-        esc(r.label) + ' [' + esc(shortHash(r.receipt_sha256, 12)) + ']</option>';
-    }}).join("");
-    if (prev) {{
-      for (let i = 0; i < sel.options.length; i++) {{
-        if (sel.options[i].value === prev) {{
-          sel.selectedIndex = i;
-          break;
+    const optionsHtml = !receipts.length
+      ? '<option value="">No signed receipts in workspace yet</option>'
+      : receipts.map(function(r) {{
+          return '<option value="' + esc(r.receipt_path) + '" data-pub="' + esc(r.public_key_path || "") + '">' +
+            esc(r.label) + ' [' + esc(shortHash(r.receipt_sha256, 12)) + ']</option>';
+        }}).join("");
+
+    ["tamper-receipt-select", "cust-tamper-select"].forEach(function(selId) {{
+      const sel = document.getElementById(selId);
+      if (!sel) return;
+      const prev = state.boundReceiptPath || sel.value;
+      sel.innerHTML = optionsHtml;
+      if (prev && receipts.length) {{
+        for (let i = 0; i < sel.options.length; i++) {{
+          if (sel.options[i].value === prev) {{
+            sel.selectedIndex = i;
+            break;
+          }}
         }}
       }}
-    }}
+    }});
   }}
 
   function sealPresentation(sigVerified, hasPubKey) {{
@@ -2928,8 +3325,10 @@ a.tag.mitre-link:hover {{
     if (!st) return;
 
     const priv = document.getElementById("priv-badge");
-    priv.textContent = st.host.badge_text;
-    priv.className = "priv-badge " + (st.host.badge_kind || "info");
+    if (priv) {{
+      priv.textContent = msspPrivilegeLabel(st.host);
+      priv.className = "priv-badge " + (st.host.badge_kind || "info");
+    }}
 
     const msspIn = document.getElementById("input-mssp");
     const clientIn = document.getElementById("input-client");
@@ -3003,6 +3402,8 @@ a.tag.mitre-link:hover {{
     state.client = document.getElementById("input-client").value.trim() || "Acme Corp";
     document.getElementById("portal-mssp").textContent = state.mssp;
     document.getElementById("portal-client").textContent = state.client;
+    const managedEl = document.getElementById("cust-managed-by");
+    if (managedEl) managedEl.textContent = state.mssp;
   }}
 
   async function syncLabels() {{
@@ -3065,18 +3466,40 @@ a.tag.mitre-link:hover {{
     }}
   }}
 
-  function bindCheckReceipt(ev, chk) {{
+  function openCustomerTechProof(scrollIntoView) {{
+    const details = document.getElementById("cust-tech-proof");
+    if (details) details.open = true;
+    if (scrollIntoView) {{
+      const card = document.getElementById("cust-seal-card");
+      if (card && card.scrollIntoView) card.scrollIntoView({{ behavior: "smooth", block: "nearest" }});
+    }}
+  }}
+
+  function toggleCustomerTechProof() {{
+    const details = document.getElementById("cust-tech-proof");
+    if (!details) return;
+    details.open = !details.open;
+    if (details.open && details.scrollIntoView) {{
+      details.scrollIntoView({{ behavior: "smooth", block: "nearest" }});
+    }}
+  }}
+
+  function bindCheckReceipt(ev, chk, targetView) {{
     if (ev && ev.stopPropagation) ev.stopPropagation();
     const recPath = chk.receipt_path || "";
     const pubPath = chk.public_key_path || "";
     const artName = recPath ? recPath.split(/[\\\\/]/).pop() : chk.test_id;
     const sealState = sealPresentation(chk.signature_verified, Boolean(pubPath));
     bindReceiptToSeal(recPath, pubPath, chk.receipt_sha256 || "", chk.pubkey_fingerprint || "", artName, sealState[0], sealState[1]);
-    openMatchSealDrawer(true);
+    if (targetView === "customer" || state.perspective === "customer") {{
+      openCustomerTechProof(true);
+    }} else {{
+      openMatchSealDrawer(true);
+    }}
     setStatus(
       chk.signature_verified
         ? ("Bound verified " + chk.test_id + " receipt to Cryptographic Match Seal.")
-        : ("Bound " + chk.test_id + " receipt — WARNING: signature unverified/invalid."),
+        : ("Bound " + chk.test_id + " receipt \\u2014 WARNING: signature unverified/invalid."),
       chk.signature_verified ? "ok" : "err"
     );
   }}
@@ -3088,7 +3511,7 @@ a.tag.mitre-link:hover {{
   async function runAssess(slot) {{
     if (state.busy) return;
     setBusy(true);
-    setStatus("Running strictly read-only telemetry assessment and signing DSSE v1 Ed25519 receipts…");
+    setStatus("Running strictly read-only telemetry assessment and signing DSSE v1 Ed25519 receipts\\u2026");
     try {{
       const payload = {{
         mssp: state.mssp,
@@ -3100,7 +3523,7 @@ a.tag.mitre-link:hover {{
       state.selectedFleetId = res.fleet_id || null;
       await refreshStatus();
       setStatus(
-        "Signed " + (res.checks || []).length + " DSSE v1 receipt(s) (" + res.mode + " · " + res.run_kind + ") — SHA-256 " + shortHash(res.receipt_sha256, 16),
+        "Signed " + (res.checks || []).length + " DSSE v1 receipt(s) (" + res.mode + " \\u00b7 " + res.run_kind + ") \\u2014 SHA-256 " + shortHash(res.receipt_sha256, 16),
         "ok"
       );
     }} catch (err) {{
@@ -3113,7 +3536,7 @@ a.tag.mitre-link:hover {{
   async function runCompare() {{
     if (state.busy) return;
     setBusy(true);
-    setStatus("Verifying baseline & elevated receipts and signing DSSE comparison delta…");
+    setStatus("Verifying baseline & full verification receipts and signing DSSE comparison delta\\u2026");
     try {{
       const res = await apiPost("/api/compare", {{
         mssp: state.mssp,
@@ -3121,7 +3544,7 @@ a.tag.mitre-link:hover {{
       }});
       state.selectedFleetId = "live-host-comparison";
       await refreshStatus();
-      setStatus("Signed comparison delta (" + res.verdict + ") — SHA-256 " + shortHash(res.receipt_sha256, 16), "ok");
+      setStatus("Signed comparison delta (" + res.verdict + ") \\u2014 SHA-256 " + shortHash(res.receipt_sha256, 16), "ok");
     }} catch (err) {{
       setStatus("Compare error: " + err.message, "err");
     }} finally {{
@@ -3132,7 +3555,7 @@ a.tag.mitre-link:hover {{
   async function relaunchElevated() {{
     if (state.busy) return;
     setBusy(true);
-    setStatus("Requesting Windows UAC elevation…");
+    setStatus("Requesting Windows UAC for Full System Verification\\u2026");
     try {{
       const res = await apiPost("/api/relaunch-elevated", {{
         mssp: state.mssp,
@@ -3146,19 +3569,27 @@ a.tag.mitre-link:hover {{
     }}
   }}
 
-  async function runVerifyApi(tamperOneByte) {{
-    const sel = document.getElementById("tamper-receipt-select");
+  async function runVerifyApi(tamperOneByte, targetView) {{
+    const isCust = targetView === "customer";
+    const sel = document.getElementById(isCust ? "cust-tamper-select" : "tamper-receipt-select");
     const recPath = (sel && sel.value) || state.boundReceiptPath;
+    const out = document.getElementById(isCust ? "cust-tamper-result" : "tamper-result");
     if (!recPath) {{
+      if (out) {{
+        out.style.display = "block";
+        out.className = "tamper-result";
+        out.textContent = "Run an assessment first so there is a signed receipt to verify.";
+      }}
       setStatus("Run an assessment first so there is a signed receipt to verify.", "err");
       return;
     }}
     const opt = sel && sel.selectedOptions && sel.selectedOptions[0];
     const pubPath = (opt && opt.getAttribute("data-pub")) || state.boundPubPath || "";
-    const out = document.getElementById("tamper-result");
     out.style.display = "block";
     out.className = "tamper-result";
-    out.textContent = tamperOneByte ? "Flipping 1 bit in memory and running Ed25519 PAE verifier…" : "Running offline DSSE Ed25519 verification…";
+    out.textContent = tamperOneByte
+      ? "Flipping 1 bit in memory and running Ed25519 PAE verifier\\u2026"
+      : "Running offline DSSE Ed25519 verification\\u2026";
 
     try {{
       const res = await apiPost("/api/verify", {{
@@ -3173,7 +3604,7 @@ a.tag.mitre-link:hover {{
         out.innerHTML =
           '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
             '<span class="vpill fail">&#10005; ' + esc(res.status) + '</span>' +
-            '<strong>1-Byte Tamper Trap Triggered — Signature Failed Closed</strong>' +
+            '<strong>1-Byte Tamper Trap Triggered &mdash; Signature Failed Closed</strong>' +
           '</div>' +
           '<div style="margin-top:6px;color:var(--text-sec)">' + esc(res.message) + '</div>' +
           '<div class="tamper-grid">' +
@@ -3190,9 +3621,9 @@ a.tag.mitre-link:hover {{
           '</div>' +
           '<div style="margin-top:6px;color:var(--text-sec)">' + esc(res.message) + '</div>' +
           '<div class="tamper-grid">' +
-            '<div><div class="kv-lbl">Receipt SHA-256</div><div class="kv-val mono">' + esc(res.receipt_sha256 || "—") + '</div></div>' +
-            '<div><div class="kv-lbl">Ed25519 Key Fingerprint</div><div class="kv-val mono">' + esc(res.pubkey_fingerprint || "—") + '</div></div>' +
-            '<div><div class="kv-lbl">DSSE Payload Type</div><div class="kv-val mono">' + esc(res.payload_type || "—") + '</div></div>' +
+            '<div><div class="kv-lbl">Receipt SHA-256</div><div class="kv-val mono">' + esc(res.receipt_sha256 || "\\u2014") + '</div></div>' +
+            '<div><div class="kv-lbl">Ed25519 Key Fingerprint</div><div class="kv-val mono">' + esc(res.pubkey_fingerprint || "\\u2014") + '</div></div>' +
+            '<div><div class="kv-lbl">DSSE Payload Type</div><div class="kv-val mono">' + esc(res.payload_type || "\\u2014") + '</div></div>' +
           '</div>';
       }}
 
@@ -3233,11 +3664,9 @@ a.tag.mitre-link:hover {{
     }}
   }}
 
-  function copyVerifyCli() {{
-    const rec = state.boundReceiptPath || ".\\\\evidence\\\\receipt-etw-integrity.json";
-    const pub = state.boundPubPath || ".\\\\verimetry-key.pub.pem";
-    const cmd = 'python -m verimetry verify --receipt "' + rec + '" --public "' + pub + '" # SHA-256: ' + (state.boundSha || "");
-    copyText(null, cmd, document.getElementById("btn-copy-verify-cli"));
+  function copyVerifyCli(btnId) {{
+    const cmd = buildVerifyCliCommand();
+    copyText(null, cmd, document.getElementById(btnId || "btn-copy-verify-cli"));
     setStatus("Copied offline verification CLI command.", "ok");
   }}
 
@@ -3260,10 +3689,13 @@ a.tag.mitre-link:hover {{
   document.getElementById("btn-issue-copy").addEventListener("click", copyIssueSummary);
   document.getElementById("btn-theme").addEventListener("click", toggleTheme);
   document.getElementById("btn-toggle-tamper").addEventListener("click", toggleTamperDrawer);
-  document.getElementById("btn-cust-verify-badge").addEventListener("click", function() {{ openMatchSealDrawer(true); }});
-  document.getElementById("btn-copy-verify-cli").addEventListener("click", copyVerifyCli);
-  document.getElementById("btn-verify-intact").addEventListener("click", function() {{ runVerifyApi(false); }});
-  document.getElementById("btn-verify-tamper").addEventListener("click", function() {{ runVerifyApi(true); }});
+  document.getElementById("btn-copy-verify-cli").addEventListener("click", function() {{ copyVerifyCli("btn-copy-verify-cli"); }});
+  document.getElementById("btn-verify-intact").addEventListener("click", function() {{ runVerifyApi(false, "mssp"); }});
+  document.getElementById("btn-verify-tamper").addEventListener("click", function() {{ runVerifyApi(true, "mssp"); }});
+  document.getElementById("btn-cust-tamper-open").addEventListener("click", toggleCustomerTechProof);
+  document.getElementById("btn-cust-copy-cli").addEventListener("click", function() {{ copyVerifyCli("btn-cust-copy-cli"); }});
+  document.getElementById("btn-cust-verify-intact").addEventListener("click", function() {{ runVerifyApi(false, "customer"); }});
+  document.getElementById("btn-cust-verify-tamper").addEventListener("click", function() {{ runVerifyApi(true, "customer"); }});
   document.getElementById("input-mssp").addEventListener("input", onLabelsInput);
   document.getElementById("input-mssp").addEventListener("change", syncLabels);
   document.getElementById("input-client").addEventListener("input", onLabelsInput);
@@ -3306,7 +3738,7 @@ a.tag.mitre-link:hover {{
     const bindBtn = target.closest("button[data-bind-idx]");
     if (bindBtn) {{
       const chk = checks[Number(bindBtn.getAttribute("data-bind-idx"))];
-      if (chk) bindCheckReceipt(ev, chk);
+      if (chk) bindCheckReceipt(ev, chk, "mssp");
       return;
     }}
     const row = target.closest("tr[data-check-id]");
@@ -3322,7 +3754,7 @@ a.tag.mitre-link:hover {{
     const bindBtn = target.closest("button[data-cust-bind-idx]");
     if (bindBtn) {{
       const chk = checks[Number(bindBtn.getAttribute("data-cust-bind-idx"))];
-      if (chk) bindCheckReceipt(ev, chk);
+      if (chk) bindCheckReceipt(ev, chk, "customer");
       return;
     }}
     const row = target.closest("tr[data-cust-check-id]");
@@ -4091,7 +4523,8 @@ def launch_web_gui(
     """Start the local Verimetry Control Plane HTTP server and optionally open the browser."""
     server = create_control_plane_server(workdir=workdir, client=client, mssp=mssp, quiet=True)
     priv = get_privilege_context()
-    print(f"Verimetry v{__version__} Local Control Plane ({priv['badge_text']})")
+    mode_label = _mssp_privilege_badge_text(priv["mode"], priv["badge_text"])
+    print(f"Verimetry v{__version__} Local Control Plane ({mode_label})")
     print(f"  URL       : {server.url}")
     print(f"  Workspace : {server.workdir}")
     print(f"  Guarantee : {READONLY_BANNER_TEXT}")
