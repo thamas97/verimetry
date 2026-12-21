@@ -43,11 +43,17 @@ from .gui import (
     load_directory_verdicts,
     relaunch_as_admin,
 )
+from collections.abc import Iterable, Mapping
+from types import MappingProxyType
+
 from .mappings import (
     CHECK_MAPPINGS,
     COMPARISON_DRIFT_CONTEXT,
     COMPLIANCE_SCOPE_NOTE,
+    ELI5_CHECK_DESCRIPTIONS,
+    MITRE_TECHNIQUE_ID_RE,
     compact_compliance_pills,
+    mitre_attack_url,
 )
 from .receipts import extract_unverified_receipt, init_keys, load_json_strict, verify
 from .report import CHECK_REMEDIATION_GUIDANCE, _check_playbook
@@ -55,8 +61,127 @@ from .report import CHECK_REMEDIATION_GUIDANCE, _check_playbook
 DEFAULT_MSSP_NAME = "SecValMSSP"
 DEFAULT_CLIENT_NAME = "Acme Corp"
 _MAX_BODY_BYTES = 1_048_576
+_DRAIN_MAX_BYTES = 65_536
 _MAX_RECEIPT_FILE_BYTES = 4_194_304
 _SLUG_SAFE_RE = re.compile(r"[^a-z0-9]+")
+
+CHECK_WIN32_APIS: Mapping[str, str] = MappingProxyType(
+    {
+        "WIN-4688-CANARY": "advapi32!AuditQuerySystemPolicy · Security Event 4688 (Get-WinEvent)",
+        "WIN-ETW-INTEGRITY": "advapi32!ControlTraceW · Get-EtwTraceSession · logman query -ets · Get-WinEvent",
+        "WIN-KERNEL-PPL-HVCI": "WMI Win32_DeviceGuard · HKLM\\...\\DeviceGuard\\HVCI · HKLM\\...\\Control\\Lsa\\RunAsPPL · CodeIntegrity/Operational",
+        "WIN-XPROC-HANDLE": "kernel32!OpenProcess(0x1000) · advapi32!AuditQuerySystemPolicy · Security Event 4656/4663",
+        "WIN-LSA-SSP-AUDIT": "HKLM\\...\\Control\\Lsa · Get-Acl -Audit (SeSecurityPrivilege) · advapi32!AuditQuerySystemPolicy",
+        "WIN-CMDLINE-WMI": "ProcessCreationIncludeCmdLine_Enabled · advapi32!AuditQuerySystemPolicy · Event 4688 · WMI-Activity/Operational",
+        "WIN-ASSURANCE-COMPARE": "DSSE v1 Ed25519 PAE · Deterministic Receipt Delta Engine (verimetry compare)",
+        "WIN-T1685-001-EDR-MINIFILTER": "fltmc filters · advapi32!OpenSCManagerW / OpenServiceW · QueryServiceObjectSecurity (SDDL)",
+        "WIN-T1685-002-CLOUD-LOG": "Windows Event Forwarding / Cloud Forwarder Sink Metadata (wevtutil)",
+        "WIN-T1685-003-ETW-SYSCALL": "ntdll!NtTraceEvent Classification · ETW Autologger Registry / QueryAllTracesW",
+        "WIN-T1685-004-FIREWALL-WFP": "Windows Defender Firewall Profiles · Windows Filtering Platform (WFP)",
+        "WIN-T1685-005-USN-EVTX": "FSCTL_QUERY_USN_JOURNAL · Security Event 1102 / System Event 104 (.evtx)",
+        "WIN-T1685-006-VBS-VTL1-BCD": "WMI Win32_DeviceGuard · HKLM\\...\\SecureBoot\\State · root\\wmi:BcdStore / bcdedit /enum {current}",
+        "WIN-T1685-007-SAFEBOOT-BCD": "root\\wmi:BcdStore / bcdedit /enum {current} · HKLM\\...\\Control\\SafeBoot\\{Minimal,Network}",
+    }
+)
+
+
+def compute_fleet_scope(
+    checked_hosts: int = 1,
+    expected_hosts: int | None = None,
+) -> dict[str, Any]:
+    """Compute standardized fleet scope (`checked_hosts`, `expected_hosts`, `coverage_pct`).
+
+    Single-host runs default cleanly to 1 of 1 (100.0%).
+    """
+    checked = max(0, int(checked_hosts))
+    if expected_hosts is None:
+        expected = max(checked, 1)
+    else:
+        expected = max(0, int(expected_hosts))
+    if expected <= 0:
+        coverage_pct = 0.0
+    else:
+        coverage_pct = round(min(checked, expected) / expected * 100.0, 1)
+    return {
+        "checked_hosts": checked,
+        "expected_hosts": expected,
+        "coverage_pct": float(coverage_pct),
+    }
+
+
+def _parse_expected_hosts(raw: Any) -> int | None:
+    """Validate optional expected_hosts value (None/empty -> auto, otherwise int in [1, 1_000_000])."""
+    if raw is None or raw == "":
+        return None
+    if isinstance(raw, bool):
+        raise ValueError("expected_hosts must be a positive integer")
+    try:
+        val = int(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("expected_hosts must be a positive integer") from exc
+    if val < 1 or val > 1_000_000:
+        raise ValueError("expected_hosts must be between 1 and 1000000")
+    return val
+
+
+def _bundle_host_key(bundle: Mapping[str, Any]) -> str:
+    """Derive a stable deduplication key so baseline/elevated/compare runs on 1 machine count as 1 host."""
+    fp = str(bundle.get("host_fingerprint_sha256") or "").strip().lower()
+    host = str(bundle.get("host") or "").strip().lower()
+    if bundle.get("is_live_host"):
+        return f"fp:{fp}" if fp else f"host:{host or 'local-host'}"
+    if fp:
+        if bundle.get("simulated") and bundle.get("id"):
+            return f"sim:{bundle['id']}"
+        return f"fp:{fp}"
+    if host:
+        return f"host:{host}"
+    return f"bundle:{bundle.get('id') or id(bundle)}"
+
+
+def rollup_fleet_bundles(
+    bundles: Iterable[Mapping[str, Any]],
+    expected_hosts: int | None = None,
+) -> dict[str, Any]:
+    """Roll up single- or multi-host assessment bundles into deduplicated Fleet Scope metrics."""
+    distinct_hosts: dict[str, dict[str, Any]] = {}
+    agg_counts = {"PASS": 0, "FAIL": 0, "INCONCLUSIVE": 0}
+
+    for bundle in bundles:
+        checks = bundle.get("checks") or []
+        if not checks:
+            continue
+        key = _bundle_host_key(bundle)
+        if key in distinct_hosts:
+            continue
+        counts = bundle.get("counts") or count_verdicts(checks)
+        host_entry = {
+            "host_key": key,
+            "host": str(bundle.get("host") or bundle.get("label") or "local-host"),
+            "tenant": str(bundle.get("tenant") or ""),
+            "run_kind": str(bundle.get("run_kind") or ""),
+            "signature_verified": bool(bundle.get("signature_verified", False)),
+            "counts": {
+                "PASS": int(counts.get("PASS", 0)),
+                "FAIL": int(counts.get("FAIL", 0)),
+                "INCONCLUSIVE": int(counts.get("INCONCLUSIVE", 0)),
+            },
+        }
+        distinct_hosts[key] = host_entry
+        agg_counts["PASS"] += host_entry["counts"]["PASS"]
+        agg_counts["FAIL"] += host_entry["counts"]["FAIL"]
+        agg_counts["INCONCLUSIVE"] += host_entry["counts"]["INCONCLUSIVE"]
+
+    checked_count = len(distinct_hosts)
+    scope = compute_fleet_scope(checked_hosts=checked_count, expected_hosts=expected_hosts)
+    return {
+        "fleet_scope": scope,
+        "checked_hosts": scope["checked_hosts"],
+        "expected_hosts": scope["expected_hosts"],
+        "coverage_pct": scope["coverage_pct"],
+        "hosts": list(distinct_hosts.values()),
+        "counts": agg_counts,
+    }
 
 
 def _slugify_tenant(name: str) -> str:
@@ -154,14 +279,52 @@ def _resolve_within_workdir(raw_path: str | Path, workdir: Path) -> Path | None:
         return None
 
 
+def _enrich_mitre_techniques(raw_techniques: Iterable[Any]) -> list[dict[str, str]]:
+    """Return normalized MITRE technique dicts with validated attack.mitre.org URLs."""
+    enriched: list[dict[str, str]] = []
+    for tech in raw_techniques:
+        if isinstance(tech, Mapping):
+            tid = str(tech.get("id") or "").strip().upper()
+            name = str(tech.get("name") or "").strip()
+        elif hasattr(tech, "id"):
+            tid = str(getattr(tech, "id", "") or "").strip().upper()
+            name = str(getattr(tech, "name", "") or "").strip()
+        else:
+            continue
+        if not tid:
+            continue
+        entry: dict[str, str] = {"id": tid, "name": name}
+        if MITRE_TECHNIQUE_ID_RE.match(tid):
+            entry["url"] = mitre_attack_url(tid)
+        enriched.append(entry)
+    return enriched
+
+
+def _eli5_fields_for(test_id: str, fallback_title: str = "", fallback_summary: str = "") -> dict[str, str]:
+    """Return ELI5 title, risk sentence, and executive summary for a check ID."""
+    desc = ELI5_CHECK_DESCRIPTIONS.get(test_id)
+    if desc is not None:
+        return {
+            "eli5_title": desc["eli5_title"],
+            "eli5_risk": desc["eli5_risk"],
+            "exec_summary": desc["exec_summary"],
+        }
+    return {
+        "eli5_title": fallback_title or test_id,
+        "eli5_risk": fallback_summary or "Verifies endpoint security logging readiness.",
+        "exec_summary": fallback_summary or "This check inspects native Windows telemetry readiness without mutating host state.",
+    }
+
+
 def _enrich_check_item(item: dict[str, Any], public_key_path: str | None = None) -> dict[str, Any]:
-    """Attach MITRE crosswalk, PCI-DSS / SOC 2 refs, remediation drawer guidance, and customer summary."""
+    """Attach ELI5 metadata, MITRE crosswalk & URLs, PCI-DSS / SOC 2 refs, Win32 API info, and remediation guidance."""
     tid = str(item.get("test_id") or "")
     verdict = str(item.get("verdict") or "INCONCLUSIVE").upper()
     rationale = str(item.get("rationale") or "")
     mapping = CHECK_MAPPINGS.get(tid)
     guidance = CHECK_REMEDIATION_GUIDANCE.get(tid, {})
     playbook = _check_playbook(tid, verdict, rationale)
+    eli5 = _eli5_fields_for(tid, fallback_title=str(item.get("title") or tid), fallback_summary=rationale)
 
     comp_refs = list(item.get("compliance_refs") or (mapping.compliance_refs if mapping else ()))
     pci_refs = (
@@ -174,17 +337,17 @@ def _enrich_check_item(item: dict[str, Any], public_key_path: str | None = None)
         if mapping is not None
         else [r for r in comp_refs if "SOC 2" in str(r).upper() or str(r).strip().upper().startswith("SOC2")]
     )
-    mitre_techniques = (
-        [t.to_dict() for t in mapping.techniques]
-        if mapping is not None
-        else []
-    )
+    mitre_techniques = _enrich_mitre_techniques(mapping.techniques) if mapping is not None else []
     mitre_tactic = mapping.tactic if mapping is not None else ""
     mitre_str = mapping.mitre_attack_str if mapping is not None else str(item.get("mitre_attack") or "")
 
     return {
         **item,
         "verdict": verdict,
+        "eli5_title": eli5["eli5_title"],
+        "eli5_risk": eli5["eli5_risk"],
+        "exec_summary": eli5["exec_summary"],
+        "win32_api": CHECK_WIN32_APIS.get(tid, "Native read-only Windows API / Event Log query"),
         "receipt_sha256": str(item.get("payload_sha256") or ""),
         "pubkey_fingerprint": str(item.get("signer_keyid") or ""),
         "public_key_path": public_key_path or "",
@@ -256,7 +419,12 @@ def _verify_receipt_file_status(receipt_path: Path, pub_path: Path | None) -> tu
         return False, f"Verification failed: {exc}"
 
 
-def _load_comparison_bundle(compare_dir: Path, workdir: Path) -> dict[str, Any] | None:
+def _load_comparison_bundle(
+    compare_dir: Path,
+    workdir: Path,
+    *,
+    expected_hosts: int | None = None,
+) -> dict[str, Any] | None:
     """Load comparison-receipt.json from compare_dir into structured API payload."""
     rec_path = compare_dir / "comparison-receipt.json"
     if not rec_path.exists() or not rec_path.is_file():
@@ -281,14 +449,22 @@ def _load_comparison_bundle(compare_dir: Path, workdir: Path) -> dict[str, Any] 
         mapping = CHECK_MAPPINGS.get(tid)
         guidance = CHECK_REMEDIATION_GUIDANCE.get(tid, {})
         playbook = _check_playbook(tid, after_v, after_rat)
+        eli5 = _eli5_fields_for(tid, fallback_title=str(tr.get("title") or tid), fallback_summary=after_rat)
         comp_refs = list(tr.get("compliance_refs") or (mapping.compliance_refs if mapping else ()))
         pci_refs = list(tr.get("pci_dss_refs") or (mapping.pci_dss_refs if mapping else ()))
         soc2_refs = list(tr.get("soc2_refs") or (mapping.soc2_refs if mapping else ()))
-        mitre_techs = list(tr.get("mitre_techniques") or ([t.to_dict() for t in mapping.techniques] if mapping else []))
+        mitre_techs = _enrich_mitre_techniques(
+            tr.get("mitre_techniques") or (mapping.techniques if mapping else ())
+        )
         tactic = str(tr.get("mitre_tactic") or (mapping.tactic if mapping else ""))
+        win32_api = CHECK_WIN32_APIS.get(tid, "Native read-only Windows API / Event Log query")
 
         enriched = {
             **tr,
+            "eli5_title": eli5["eli5_title"],
+            "eli5_risk": eli5["eli5_risk"],
+            "exec_summary": eli5["exec_summary"],
+            "win32_api": win32_api,
             "mitre_tactic": tactic,
             "mitre_techniques": mitre_techs,
             "compliance_refs": comp_refs,
@@ -313,11 +489,23 @@ def _load_comparison_bundle(compare_dir: Path, workdir: Path) -> dict[str, Any] 
             {
                 "test_id": tid,
                 "title": str(tr.get("title") or tid),
+                "rule_version": str(tr.get("after_rule_version") or "assurance-compare-v1"),
+                "eli5_title": eli5["eli5_title"],
+                "eli5_risk": eli5["eli5_risk"],
+                "exec_summary": eli5["exec_summary"],
+                "win32_api": win32_api,
                 "verdict": after_v,
                 "before_verdict": str(tr.get("before_verdict") or ""),
                 "transition_class": str(tr.get("transition_class") or ""),
                 "reason_codes": list(tr.get("after_reason_codes") or []),
                 "rationale": after_rat,
+                "observation": {
+                    "before_verdict": tr.get("before_verdict"),
+                    "after_verdict": after_v,
+                    "transition_class": tr.get("transition_class"),
+                    "before_reason_codes": list(tr.get("before_reason_codes") or []),
+                    "after_reason_codes": list(tr.get("after_reason_codes") or []),
+                },
                 "mitre_attack": str(tr.get("mitre_attack") or (mapping.mitre_attack_str if mapping else "")),
                 "mitre_tactic": tactic,
                 "mitre_techniques": mitre_techs,
@@ -337,6 +525,22 @@ def _load_comparison_bundle(compare_dir: Path, workdir: Path) -> dict[str, Any] 
         )
 
     target_meta = rec.get("target") or {}
+    raw_drift = obs.get("drift_alignment") or {
+        "techniques": [t.to_dict() for t in COMPARISON_DRIFT_CONTEXT["techniques"]],
+        "pci_dss_refs": list(COMPARISON_DRIFT_CONTEXT["pci_dss_refs"]),
+        "soc2_refs": list(COMPARISON_DRIFT_CONTEXT["soc2_refs"]),
+        "note": str(COMPARISON_DRIFT_CONTEXT["note"]),
+    }
+    drift_alignment = {
+        **raw_drift,
+        "techniques": _enrich_mitre_techniques(raw_drift.get("techniques") or ()),
+    }
+    host_fp = str(
+        target_meta.get("host_fingerprint_sha256")
+        or obs.get("after_host_fingerprint_sha256")
+        or obs.get("before_host_fingerprint_sha256")
+        or ""
+    )
     return {
         "receipt_path": str(rec_path),
         "public_key_path": str(pub_path) if pub_path else "",
@@ -348,6 +552,7 @@ def _load_comparison_bundle(compare_dir: Path, workdir: Path) -> dict[str, Any] 
         "payload_type": payload_type,
         "created_at": str(rec.get("created_at") or ""),
         "host": str(target_meta.get("host") or platform.node()),
+        "host_fingerprint_sha256": host_fp,
         "client": str(target_meta.get("client") or ""),
         "verdict": str(rec.get("verdict") or "INCONCLUSIVE"),
         "rationale": str(rec.get("rationale") or ""),
@@ -355,13 +560,8 @@ def _load_comparison_bundle(compare_dir: Path, workdir: Path) -> dict[str, Any] 
         "transitions": enriched_transitions,
         "checks": after_checks_like,
         "counts": count_verdicts(after_checks_like),
-        "drift_alignment": obs.get("drift_alignment")
-        or {
-            "techniques": [t.to_dict() for t in COMPARISON_DRIFT_CONTEXT["techniques"]],
-            "pci_dss_refs": list(COMPARISON_DRIFT_CONTEXT["pci_dss_refs"]),
-            "soc2_refs": list(COMPARISON_DRIFT_CONTEXT["soc2_refs"]),
-            "note": str(COMPARISON_DRIFT_CONTEXT["note"]),
-        },
+        "fleet_scope": compute_fleet_scope(1, expected_hosts),
+        "drift_alignment": drift_alignment,
         "compliance_refs": list(
             rec.get("compliance_refs") or CHECK_MAPPINGS["WIN-ASSURANCE-COMPARE"].compliance_refs
         ),
@@ -379,6 +579,7 @@ def _load_run_bundle(
     is_live_host: bool,
     default_mssp: str,
     default_client: str,
+    expected_hosts: int | None = None,
 ) -> dict[str, Any] | None:
     """Load an assessment directory of signed receipt-*.json files into a fleet/active-run bundle."""
     raw_checks = load_directory_verdicts(run_dir)
@@ -433,6 +634,7 @@ def _load_run_bundle(
 
     tenant = next((c["client"] for c in checks if c.get("client")), "") or default_client
     host_name = next((c["target_host"] for c in checks if c.get("target_host")), "") or platform.node()
+    host_fp = next((c["host_fingerprint_sha256"] for c in checks if c.get("host_fingerprint_sha256")), "")
     created_at = max((c.get("created_at") or "" for c in checks), default="")
 
     return {
@@ -441,6 +643,7 @@ def _load_run_bundle(
         "tenant": tenant,
         "mssp": default_mssp,
         "host": host_name,
+        "host_fingerprint_sha256": host_fp,
         "is_live_host": is_live_host,
         "run_kind": run_kind,
         "directory": str(run_dir),
@@ -453,6 +656,7 @@ def _load_run_bundle(
         "verification_message": bundle_ver_msg,
         "created_at": created_at,
         "counts": counts,
+        "fleet_scope": compute_fleet_scope(1, expected_hosts),
         "mitre_ids": mitre_ids,
         "pci_dss_refs": all_pci,
         "soc2_refs": all_soc2,
@@ -466,13 +670,18 @@ def _discover_workspace_state(
     workdir: Path,
     mssp_label: str,
     client_label: str,
+    expected_hosts: int | None = None,
 ) -> dict[str, Any]:
     """Scan local workspace for live host evidence, comparison deltas, and saved local tenant bundles."""
     fleet: list[dict[str, Any]] = []
     receipts_index: list[dict[str, Any]] = []
     seen_dirs: set[Path] = set()
 
-    comparison = _load_comparison_bundle(workdir / "evidence-comparison", workdir)
+    comparison = _load_comparison_bundle(
+        workdir / "evidence-comparison",
+        workdir,
+        expected_hosts=expected_hosts,
+    )
     elevated = _load_run_bundle(
         workdir / "evidence-elevated",
         workdir,
@@ -482,6 +691,7 @@ def _discover_workspace_state(
         is_live_host=True,
         default_mssp=mssp_label,
         default_client=client_label,
+        expected_hosts=expected_hosts,
     )
     baseline = _load_run_bundle(
         workdir / "evidence",
@@ -492,6 +702,7 @@ def _discover_workspace_state(
         is_live_host=True,
         default_mssp=mssp_label,
         default_client=client_label,
+        expected_hosts=expected_hosts,
     )
 
     if comparison is not None:
@@ -511,6 +722,11 @@ def _discover_workspace_state(
                 if ref not in soc2_refs:
                     soc2_refs.append(ref)
             all_comp.extend(tr.get("compliance_refs") or [])
+        cmp_fp = (
+            comparison.get("host_fingerprint_sha256")
+            or (elevated.get("host_fingerprint_sha256") if elevated else "")
+            or (baseline.get("host_fingerprint_sha256") if baseline else "")
+        )
         fleet.append(
             {
                 "id": "live-host-comparison",
@@ -518,6 +734,7 @@ def _discover_workspace_state(
                 "tenant": comparison.get("client") or client_label,
                 "mssp": mssp_label,
                 "host": comparison["host"],
+                "host_fingerprint_sha256": cmp_fp,
                 "is_live_host": True,
                 "run_kind": "comparison",
                 "directory": str(workdir / "evidence-comparison"),
@@ -530,6 +747,7 @@ def _discover_workspace_state(
                 "verification_message": comparison["verification_message"],
                 "created_at": comparison["created_at"],
                 "counts": comparison["counts"],
+                "fleet_scope": comparison["fleet_scope"],
                 "mitre_ids": mitre_ids,
                 "pci_dss_refs": pci_refs,
                 "soc2_refs": soc2_refs,
@@ -604,6 +822,7 @@ def _discover_workspace_state(
             is_live_host=False,
             default_mssp=mssp_label,
             default_client=cdir.name.replace("-", " ").title(),
+            expected_hosts=expected_hosts,
         )
         if bundle is None:
             continue
@@ -624,9 +843,13 @@ def _discover_workspace_state(
                 }
             )
 
+    fleet_rollup = rollup_fleet_bundles(fleet, expected_hosts=expected_hosts)
     active_run = fleet[0] if fleet else None
     return {
         "fleet": fleet,
+        "fleet_scope": fleet_rollup["fleet_scope"],
+        "fleet_rollup": fleet_rollup,
+        "expected_hosts": expected_hosts,
         "active_run": active_run,
         "comparison": comparison,
         "receipts": receipts_index,
@@ -1106,13 +1329,14 @@ button:disabled {{ opacity: 0.48; cursor: not-allowed; }}
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
-  flex: 1 1 360px;
+  flex: 1 1 460px;
 }}
 .field {{
   display: flex;
   flex-direction: column;
   gap: 4px;
-  flex: 1 1 170px;
+  flex: 1 1 140px;
+  min-width: 120px;
 }}
 .field label {{
   font-size: 11px;
@@ -1326,12 +1550,91 @@ tr.selected-row {{ background: var(--sky-soft); }}
 .tag.mitre {{ background: var(--sky-soft); color: var(--sky); border-color: var(--sky-border); }}
 .tag.pci {{ background: var(--bg-well); color: var(--text); border-color: var(--border-strong); }}
 .tag.soc2 {{ background: var(--pass-soft); color: var(--pass); border-color: var(--pass-border); }}
+a.tag.mitre-link {{
+  text-decoration: none;
+  cursor: pointer;
+  gap: 3px;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}}
+a.tag.mitre-link:hover {{
+  background: var(--sky);
+  color: #0B0F17;
+  border-color: var(--sky);
+}}
 .tags-row {{ display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }}
+
+/* ELI5 Plain-English Risk Column */
+.eli5-title {{
+  font-weight: 700;
+  font-size: 13.5px;
+  color: var(--text);
+  line-height: 1.35;
+}}
+.eli5-risk {{
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-top: 3px;
+  line-height: 1.4;
+}}
+.eli5-cue {{
+  display: inline-block;
+  margin-top: 5px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--sky);
+}}
+
+/* Fleet Scope Strip (MSSP) & Cards (Customer) */
+.mssp-scope-strip {{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  margin-bottom: 12px;
+  border-radius: 8px;
+  background: var(--bg-well);
+  border: 1px solid var(--border);
+}}
+.scope-left {{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 9px;
+}}
+.scope-badge {{
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  padding: 2px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+}}
+.scope-badge.full {{ background: var(--pass-soft); color: var(--pass); border-color: var(--pass-border); }}
+.scope-badge.partial {{ background: var(--inc-soft); color: var(--inc); border-color: var(--inc-border); }}
+.scope-badge.idle {{ background: var(--bg-card); color: var(--text-muted); }}
+.scope-progress {{
+  width: 140px;
+  max-width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}}
+.scope-progress-fill {{
+  height: 100%;
+  background: var(--pass);
+  transition: width 220ms ease;
+}}
+.scope-progress-fill.partial {{ background: var(--inc); }}
 
 /* Remediation & Why Inconclusive Drawers inside Check Matrix */
 .drawer-row td {{
   background: var(--bg-well);
-  padding: 13px 16px;
+  padding: 14px 16px;
 }}
 .remed-box {{
   display: flex;
@@ -1358,24 +1661,84 @@ tr.selected-row {{ background: var(--sky-soft); }}
   font-size: 12.5px;
 }}
 .inc-callout b {{ color: var(--inc); }}
+.exec-summary-box {{
+  padding: 11px 13px;
+  border-radius: 8px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  margin-bottom: 10px;
+}}
+.exec-summary-lbl {{
+  font-size: 10.5px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--sky);
+  margin-bottom: 4px;
+}}
+.exec-summary-text {{
+  font-size: 13px;
+  color: var(--text);
+  line-height: 1.5;
+}}
+.tech-meta-grid {{
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 10px 14px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  margin-bottom: 10px;
+}}
+.tech-meta-grid .kv-val {{
+  word-break: normal;
+  overflow-wrap: anywhere;
+}}
+.raw-evidence-details {{
+  margin-top: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  padding: 8px 11px;
+}}
+.raw-evidence-details summary {{
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-muted);
+}}
+.raw-evidence-pre {{
+  margin: 8px 0 0;
+  padding: 9px 10px;
+  border-radius: 6px;
+  background: var(--bg-well);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--text-sec);
+  overflow-x: auto;
+  max-height: 220px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}}
 
-/* Customer Trust Portal */
+/* Customer Trust Portal — 3-Second Executive Scan */
 .portal-hero {{
   background: var(--bg-card);
   border: 1px solid var(--border-strong);
   box-shadow: var(--inner-hi);
   border-radius: 12px;
-  padding: 20px 22px;
+  padding: 18px 22px;
   margin-bottom: 16px;
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 14px;
 }}
 .portal-hero h1 {{
-  margin: 4px 0 6px;
-  font-size: clamp(19px, 2.4vw, 24px);
+  margin: 4px 0 5px;
+  font-size: clamp(19px, 2.3vw, 24px);
   letter-spacing: -0.025em;
   line-height: 1.25;
 }}
@@ -1383,7 +1746,7 @@ tr.selected-row {{ background: var(--sky-soft); }}
   margin: 0;
   color: var(--text-muted);
   max-width: 720px;
-  font-size: 13.5px;
+  font-size: 13px;
 }}
 .portal-kicker {{
   font-size: 11px;
@@ -1392,57 +1755,182 @@ tr.selected-row {{ background: var(--sky-soft); }}
   text-transform: uppercase;
   color: var(--text-dim);
 }}
-.compliance-strip {{
+.portal-hero-actions {{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}}
+.verify-pill-btn {{
+  background: var(--pass-soft);
+  color: var(--pass);
+  border-color: var(--pass-border);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 6px 11px;
+}}
+.verify-pill-btn.idle {{
+  background: var(--bg-well);
+  color: var(--text-muted);
+  border-color: var(--border-strong);
+}}
+.verify-pill-btn.rejected {{
+  background: var(--fail-soft);
+  color: var(--fail);
+  border-color: var(--fail-border);
+}}
+.cust-hero-grid {{
+  display: grid;
+  grid-template-columns: minmax(260px, 1fr) minmax(360px, 1.55fr);
+  gap: 14px;
+  margin-bottom: 16px;
+}}
+@media (max-width: 860px) {{
+  .cust-hero-grid {{ grid-template-columns: 1fr; }}
+}}
+.fleet-card, .rollup-card {{
   background: var(--bg-card);
   border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 12px 16px;
-  margin-bottom: 16px;
+  box-shadow: var(--inner-hi);
+  border-radius: 11px;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+}}
+.fleet-card-head, .rollup-card-head {{
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-}}
-.exec-grid {{
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-}}
-@media (max-width: 820px) {{
-  .exec-grid {{ grid-template-columns: 1fr; }}
-}}
-.exec-card {{
-  background: var(--bg-card);
-  border: 1px solid var(--border);
-  box-shadow: var(--inner-hi);
-  border-radius: 10px;
-  padding: 15px 16px;
-  display: flex;
-  flex-direction: column;
   gap: 8px;
 }}
-.exec-card-top {{
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
-}}
-.exec-card h3 {{
+.fleet-card h2, .rollup-card h2 {{
   margin: 0;
-  font-size: 14.5px;
+  font-size: 14px;
   letter-spacing: -0.015em;
 }}
-.exec-headline {{
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--text);
+.fleet-ratio {{
+  font-size: 28px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  line-height: 1.15;
 }}
-.exec-body {{
-  margin: 0;
+.fleet-sub {{
   font-size: 12.5px;
   color: var(--text-muted);
 }}
+.fleet-bar-wide {{
+  width: 100%;
+  height: 9px;
+  border-radius: 999px;
+  background: var(--bg-well);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}}
+.kpi-filter-grid {{
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}}
+@media (max-width: 560px) {{
+  .kpi-filter-grid {{ grid-template-columns: 1fr; }}
+}}
+.kpi-filter-btn {{
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  width: 100%;
+  padding: 11px 13px;
+  border-radius: 9px;
+  background: var(--bg-well);
+  border: 1px solid var(--border);
+  gap: 2px;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease, box-shadow 140ms ease;
+}}
+.kpi-filter-btn:hover {{
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}}
+.kpi-filter-btn.pass .tlbl {{ color: var(--pass); }}
+.kpi-filter-btn.inc .tlbl {{ color: var(--inc); }}
+.kpi-filter-btn.fail .tlbl {{ color: var(--fail); }}
+.kpi-filter-btn .tlbl {{
+  font-size: 11.5px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}}
+.kpi-filter-btn .tnum {{
+  font-size: 26px;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+  margin-top: 2px;
+}}
+.kpi-filter-btn .tdesc {{
+  font-size: 11px;
+  color: var(--text-muted);
+  font-weight: 500;
+}}
+.kpi-filter-btn.active-filter.pass {{
+  border-color: var(--pass);
+  background: var(--pass-soft);
+  box-shadow: 0 0 0 1px var(--pass);
+}}
+.kpi-filter-btn.active-filter.inc {{
+  border-color: var(--inc);
+  background: var(--inc-soft);
+  box-shadow: 0 0 0 1px var(--inc);
+}}
+.kpi-filter-btn.active-filter.fail {{
+  border-color: var(--fail);
+  background: var(--fail-soft);
+  box-shadow: 0 0 0 1px var(--fail);
+}}
+.filter-bar {{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 0 10px;
+}}
+.scope-disclaimer {{
+  margin-top: 14px;
+  padding: 10px 14px;
+  border-radius: 9px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.45;
+}}
+
+/* Compact Cryptographic Match Seal Footer */
+.match-seal-footer {{
+  margin-top: 22px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--inner-hi);
+  border-radius: 11px;
+  padding: 12px 16px;
+}}
+.seal-compact-hash {{
+  font-size: 11.5px;
+  color: var(--text-muted);
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--bg-well);
+  border: 1px solid var(--border);
+}}
+
 .empty-state {{
   background: var(--bg-card);
   border: 1px dashed var(--border-strong);
@@ -1486,14 +1974,15 @@ tr.selected-row {{ background: var(--sky-soft); }}
   body {{
     background: #FFFFFF !important;
     color: #0F172A !important;
-    font-size: 10.5px !important;
+    font-size: 10px !important;
     line-height: 1.35 !important;
   }}
   .topbar,
   #view-mssp,
+  .match-seal-footer,
   .tamper-drawer,
   .no-print,
-  button {{
+  button:not(.kpi-filter-btn) {{
     display: none !important;
   }}
   #view-customer {{
@@ -1503,35 +1992,25 @@ tr.selected-row {{ background: var(--sky-soft); }}
     max-width: 100% !important;
     padding: 0 0 26px !important;
   }}
-  .match-seal {{
-    padding: 8px 10px !important;
-    margin-bottom: 10px !important;
-    box-shadow: none !important;
-  }}
   .portal-hero {{
     padding: 10px 12px !important;
     margin-bottom: 10px !important;
   }}
-  .portal-hero h1 {{ font-size: 17px !important; }}
-  .truth-card {{
-    padding: 10px 12px !important;
+  .portal-hero h1 {{ font-size: 16px !important; }}
+  .cust-hero-grid {{
+    grid-template-columns: 1fr 1.5fr !important;
+    gap: 8px !important;
     margin-bottom: 10px !important;
   }}
-  .truth-tile {{ padding: 6px 9px !important; }}
-  .truth-tile .tnum {{ font-size: 17px !important; }}
-  .compliance-strip {{ padding: 7px 10px !important; margin-bottom: 10px !important; }}
-  .exec-grid {{
-    grid-template-columns: repeat(2, 1fr) !important;
-    gap: 8px !important;
+  .fleet-card, .rollup-card {{
+    padding: 9px 11px !important;
   }}
-  .exec-card {{
-    padding: 8px 10px !important;
-    gap: 4px !important;
-    break-inside: avoid;
-    page-break-inside: avoid;
-  }}
-  .exec-card h3 {{ font-size: 11.5px !important; }}
-  .exec-headline, .exec-body {{ font-size: 9.5px !important; }}
+  .fleet-ratio, .kpi-filter-btn .tnum {{ font-size: 18px !important; }}
+  .kpi-filter-btn {{ padding: 6px 8px !important; }}
+  th, td {{ padding: 6px 9px !important; font-size: 9.5px !important; }}
+  .eli5-title {{ font-size: 10.5px !important; }}
+  .eli5-risk {{ font-size: 9px !important; }}
+  .eli5-cue {{ display: none !important; }}
   .print-crypto-footer {{
     display: flex !important;
     justify-content: space-between;
@@ -1578,35 +2057,6 @@ tr.selected-row {{ background: var(--sky-soft); }}
 </header>
 
 <main class="shell">
-  <!-- Persistent Cryptographic Match Seal (Identical Receipt Proof across BOTH Perspectives) -->
-  <section id="match-seal" class="match-seal" aria-label="Cryptographic Match Seal">
-    <div class="seal-row">
-      <div class="seal-identity">
-        <span class="seal-kicker">Cryptographic Match Seal</span>
-        <span id="seal-status" class="seal-status idle">AWAITING RECEIPT</span>
-        <span class="seal-note">MSSP Command &amp; Customer Trust Portal read the exact same DSSE v1 Ed25519 signed receipt.</span>
-      </div>
-      <div class="no-print" style="display:flex;gap:8px;flex-wrap:wrap">
-        <button type="button" class="btn-sm" id="btn-toggle-tamper">Inspect &amp; Simulate 1-Byte Tamper</button>
-        <button type="button" class="btn-sm" id="btn-copy-verify-cli">Copy Verify CLI</button>
-      </div>
-    </div>
-    <div class="seal-hashes">
-      <div class="hash-chip"><span class="hlbl">Receipt SHA-256</span><span id="seal-sha" class="hval mono">—</span></div>
-      <div class="hash-chip"><span class="hlbl">Ed25519 Key Fingerprint</span><span id="seal-fp" class="hval mono">—</span></div>
-      <div class="hash-chip"><span class="hlbl">Signed Artifact</span><span id="seal-artifact" class="hval mono">—</span></div>
-    </div>
-
-    <div id="tamper-drawer" class="tamper-drawer" aria-label="DSSE Signature Verifier and 1-Byte Tamper Trap">
-      <div class="tamper-controls">
-        <select id="tamper-receipt-select" aria-label="Select signed DSSE receipt to verify"></select>
-        <button type="button" class="btn-pass btn-sm" id="btn-verify-intact">Verify Intact Receipt</button>
-        <button type="button" class="btn-danger btn-sm" id="btn-verify-tamper">Simulate 1-Byte Tamper</button>
-      </div>
-      <div id="tamper-result" class="tamper-result" style="display:none"></div>
-    </div>
-  </section>
-
   <!-- VIEW A: MSSP MULTI-TENANT COMMAND (DEFAULT) -->
   <section id="view-mssp" class="view-panel active" role="tabpanel" aria-labelledby="tab-mssp">
     <div class="runner-card">
@@ -1619,6 +2069,10 @@ tr.selected-row {{ background: var(--sky-soft); }}
           <div class="field">
             <label for="input-client">Customer Tenant</label>
             <input id="input-client" type="text" maxlength="120" placeholder="Acme Corp" value="{safe_client_html}">
+          </div>
+          <div class="field" style="flex:0 1 135px;min-width:115px">
+            <label for="input-expected-hosts">Expected Hosts</label>
+            <input id="input-expected-hosts" type="number" min="1" max="1000000" step="1" placeholder="Auto (1)">
           </div>
         </div>
         <div class="runner-actions">
@@ -1635,6 +2089,18 @@ tr.selected-row {{ background: var(--sky-soft); }}
     </div>
 
     <section class="truth-card" aria-label="MSSP Telemetry Truth Bar">
+      <div class="mssp-scope-strip" aria-label="MSSP Fleet Scope">
+        <div class="scope-left">
+          <span class="seal-kicker">Fleet Scope</span>
+          <strong id="mssp-fleet-ratio" class="mono">0 of 1 Hosts</strong>
+          <span id="mssp-fleet-badge" class="scope-badge idle">AWAITING RUN</span>
+          <span id="mssp-fleet-sub" class="truth-sub">Proving 100% of in-scope devices were checked</span>
+        </div>
+        <div class="scope-progress" role="img" aria-label="Fleet coverage progress">
+          <div id="mssp-fleet-bar" class="scope-progress-fill" style="width:0%"></div>
+        </div>
+      </div>
+
       <div class="truth-head">
         <h2>Telemetry Truth Split</h2>
         <span id="mssp-truth-sub" class="truth-sub">Honest 3-way evidence breakdown — missing visibility stays INCONCLUSIVE, never inflated into a fake score.</span>
@@ -1672,70 +2138,125 @@ tr.selected-row {{ background: var(--sky-soft); }}
 
     <div class="section-hdr">
       <h2>Telemetry Checks &amp; MSSP Remediation Drawer</h2>
-      <span>Click any check row to inspect copy-paste auditpol/GPO remediation (FAIL) or privilege/ACL gates (INCONCLUSIVE)</span>
+      <span>Plain-English executive risk on the left · Click any check row to inspect remediation, Win32 APIs, or INCONCLUSIVE gates</span>
     </div>
     <div id="checks-container" class="table-wrap"></div>
 
     <div class="section-hdr">
       <h3>MITRE ATT&amp;CK &rarr; PCI-DSS v4.0.1 Crosswalk</h3>
-      <span>Data-driven control assurance mapping for QSA &amp; SOC audit packets</span>
+      <span>Data-driven control assurance mapping for QSA &amp; SOC audit packets · Click any MITRE ID for official docs</span>
     </div>
     <div id="crosswalk-container" class="table-wrap"></div>
   </section>
 
-  <!-- VIEW B: CUSTOMER TRUST PORTAL (PROVIDED BY MSSP) -->
+  <!-- VIEW B: CUSTOMER TRUST PORTAL (3-SECOND EXECUTIVE SCAN) -->
   <section id="view-customer" class="view-panel" role="tabpanel" aria-labelledby="tab-customer">
     <section class="portal-hero">
       <div>
         <div class="portal-kicker">Verified Endpoint Telemetry Assurance</div>
         <h1 id="portal-heading"><span id="portal-mssp">{safe_mssp_html}</span> — Verified Telemetry Portal for <span id="portal-client">{safe_client_html}</span></h1>
-        <p id="portal-subtitle">Plain-English executive assurance reading from the exact same Ed25519-signed DSSE receipt audited by your MSSP. Missing visibility is reported transparently as INCONCLUSIVE rather than hidden.</p>
+        <p id="portal-subtitle">Executive telemetry readiness backed by the exact same signed receipt audited by your MSSP. Click any KPI number to filter, or click any row for technical details.</p>
       </div>
-      <div class="no-print">
+      <div class="portal-hero-actions no-print">
+        <button type="button" class="verify-pill-btn idle" id="btn-cust-verify-badge" title="Jump to Cryptographic Match Seal and verify receipt">&#10003; Receipt Verified (Ed25519)</button>
         <button type="button" class="btn-primary" id="btn-export-pdf">Export 1-Page Executive PDF</button>
       </div>
     </section>
 
-    <section class="truth-card" aria-label="Customer Telemetry Truth Summary">
-      <div class="truth-head">
-        <h2>Verified Host Telemetry Coverage</h2>
-        <span id="cust-truth-sub" class="truth-sub">Backed by offline-verifiable DSSE v1 cryptographic evidence</span>
-      </div>
-      <div class="truth-bar" role="img" aria-label="Customer three-way verdict bar">
-        <div id="cust-bar-pass" class="truth-seg pass" style="width:0%"></div>
-        <div id="cust-bar-inc" class="truth-seg inc" style="width:0%"></div>
-        <div id="cust-bar-fail" class="truth-seg fail" style="width:0%"></div>
-      </div>
-      <div class="truth-tiles">
-        <div class="truth-tile pass">
-          <div class="tlbl"><span>&#10003;</span> Verified Clean</div>
-          <div id="cust-cnt-pass" class="tnum mono">0</div>
-          <div class="tdesc">Active telemetry confirmed end-to-end</div>
+    <!-- Top Hero Row: Fleet Coverage + 3-Number Rollup -->
+    <div class="cust-hero-grid">
+      <section class="fleet-card" aria-label="Fleet Coverage">
+        <div class="fleet-card-head">
+          <h2>Fleet Coverage</h2>
+          <span id="cust-scope-badge" class="scope-badge idle">AWAITING RUN</span>
         </div>
-        <div class="truth-tile inc">
-          <div class="tlbl"><span>&#9671;</span> Blind / INCONCLUSIVE</div>
-          <div id="cust-cnt-inc" class="tnum mono">0</div>
-          <div class="tdesc">Awaiting admin elevation or Windows audit policy enablement</div>
+        <div>
+          <div id="cust-fleet-ratio" class="fleet-ratio mono">0 of 1 Hosts</div>
+          <div id="cust-fleet-sub" class="fleet-sub">0.0% of in-scope devices checked</div>
         </div>
-        <div class="truth-tile fail">
-          <div class="tlbl"><span>&#10005;</span> Confirmed FAIL</div>
-          <div id="cust-cnt-fail" class="tnum mono">0</div>
-          <div class="tdesc">Actionable visibility gap verified on host</div>
+        <div class="fleet-bar-wide" role="img" aria-label="In-scope host coverage bar">
+          <div id="cust-fleet-bar" class="scope-progress-fill" style="width:0%"></div>
         </div>
-      </div>
-      <div id="cust-delta-strip" class="delta-strip" style="display:none"></div>
-    </section>
+        <div id="cust-fleet-meta" class="truth-sub">Run an assessment to prove in-scope host coverage.</div>
+      </section>
 
-    <section class="compliance-strip" aria-label="Compliance Readiness Controls">
-      <div>
-        <strong style="font-size:13px">Compliance Readiness Coverage</strong>
-        <div style="font-size:12px;color:var(--text-muted)">{safe_scope_html}</div>
-      </div>
-      <div id="cust-compliance-badges" class="tags-row"></div>
-    </section>
+      <section class="rollup-card" aria-label="Customer Telemetry Status Rollup">
+        <div class="rollup-card-head">
+          <h2>Telemetry Status Rollup</h2>
+          <span id="cust-filter-hint" class="truth-sub">Click Clean, Blind, or Failed to filter</span>
+        </div>
+        <div id="cust-rollup-tiles" class="kpi-filter-grid">
+          <button type="button" class="kpi-filter-btn pass" data-verdict-filter="PASS" aria-pressed="false">
+            <span class="tlbl"><span>&#10003;</span> Clean</span>
+            <span id="cust-cnt-pass" class="tnum mono">0</span>
+            <span class="tdesc">Telemetry verified active</span>
+          </button>
+          <button type="button" class="kpi-filter-btn inc" data-verdict-filter="INCONCLUSIVE" aria-pressed="false">
+            <span class="tlbl"><span>&#9671;</span> Blind</span>
+            <span id="cust-cnt-inc" class="tnum mono">0</span>
+            <span class="tdesc">Needs elevation or policy</span>
+          </button>
+          <button type="button" class="kpi-filter-btn fail" data-verdict-filter="FAIL" aria-pressed="false">
+            <span class="tlbl"><span>&#10005;</span> Failed</span>
+            <span id="cust-cnt-fail" class="tnum mono">0</span>
+            <span class="tdesc">Confirmed visibility gap</span>
+          </button>
+        </div>
+        <div class="truth-bar" style="margin-bottom:0" role="img" aria-label="Customer three-way verdict bar">
+          <div id="cust-bar-pass" class="truth-seg pass" style="width:0%"></div>
+          <div id="cust-bar-inc" class="truth-seg inc" style="width:0%"></div>
+          <div id="cust-bar-fail" class="truth-seg fail" style="width:0%"></div>
+        </div>
+        <div id="cust-delta-strip" class="delta-strip" style="display:none"></div>
+      </section>
+    </div>
 
-    <div id="customer-cards" class="exec-grid"></div>
+    <div class="filter-bar">
+      <div class="section-hdr" style="margin:0">
+        <h2>Executive Security Checks</h2>
+        <span id="cust-table-sub">Plain-English risk summary · Click any row to expand executive summary &amp; technical telemetry</span>
+      </div>
+      <div class="no-print" style="display:flex;align-items:center;gap:8px">
+        <span id="cust-active-filter-label" class="truth-sub"></span>
+        <button type="button" class="btn-sm" id="btn-cust-filter-reset" style="display:none">Show All Checks</button>
+      </div>
+    </div>
+
+    <div id="customer-table-container" class="table-wrap"></div>
+
+    <div class="scope-disclaimer" aria-label="Compliance Scope Note">
+      <strong style="color:var(--text-sec)">Scope Note:</strong> {safe_scope_html}
+    </div>
   </section>
+
+  <!-- Sleek Compact Cryptographic Match Seal Footer (On-Demand Inspect & 1-Byte Tamper Test) -->
+  <footer id="match-seal" class="match-seal-footer" aria-label="Cryptographic Match Seal">
+    <div class="seal-row">
+      <div class="seal-identity">
+        <span id="seal-status" class="seal-status idle">AWAITING RECEIPT</span>
+        <span class="seal-kicker">Cryptographic Match Seal</span>
+        <span id="seal-summary-sha" class="seal-compact-hash mono">SHA-256: —</span>
+      </div>
+      <div class="no-print" style="display:flex;gap:8px;flex-wrap:wrap">
+        <button type="button" class="btn-sm" id="btn-toggle-tamper">Inspect &amp; Simulate 1-Byte Tamper</button>
+        <button type="button" class="btn-sm" id="btn-copy-verify-cli">Copy Verify CLI</button>
+      </div>
+    </div>
+
+    <div id="tamper-drawer" class="tamper-drawer" aria-label="DSSE Signature Verifier and 1-Byte Tamper Trap">
+      <div class="seal-hashes" style="margin-top:0;padding-top:0;border-top:none;margin-bottom:10px">
+        <div class="hash-chip"><span class="hlbl">Receipt SHA-256</span><span id="seal-sha" class="hval mono">—</span></div>
+        <div class="hash-chip"><span class="hlbl">Ed25519 Key Fingerprint</span><span id="seal-fp" class="hval mono">—</span></div>
+        <div class="hash-chip"><span class="hlbl">Signed Artifact</span><span id="seal-artifact" class="hval mono">—</span></div>
+      </div>
+      <div class="tamper-controls">
+        <select id="tamper-receipt-select" aria-label="Select signed DSSE receipt to verify"></select>
+        <button type="button" class="btn-pass btn-sm" id="btn-verify-intact">Verify Intact Receipt</button>
+        <button type="button" class="btn-danger btn-sm" id="btn-verify-tamper">Simulate 1-Byte Tamper</button>
+      </div>
+      <div id="tamper-result" class="tamper-result" style="display:none"></div>
+    </div>
+  </footer>
 
   <footer class="print-crypto-footer">
     <span>Verimetry v{safe_version} · Read-Only DSSE v1 Ed25519 Proof</span>
@@ -1747,18 +2268,22 @@ tr.selected-row {{ background: var(--sky-soft); }}
 (function() {{
   const SESSION_TOKEN = {safe_token_js};
   const ISSUE_URL = {safe_issue_url_js};
+  const MITRE_ID_RE = /^T\\d{{4}}(\\.\\d{{3}})?$/i;
   const state = {{
     perspective: "mssp",
     mssp: {safe_mssp_js},
     client: {safe_client_js},
+    expectedHosts: null,
     status: null,
     selectedFleetId: null,
+    customerFilter: null,
     boundReceiptPath: null,
     boundPubPath: null,
     boundSha: "",
     boundFp: "",
     boundArtifact: "",
     expandedCheckIds: new Set(),
+    expandedCustomerIds: new Set(),
     busy: false,
   }};
 
@@ -1777,6 +2302,29 @@ tr.selected-row {{ background: var(--sky-soft); }}
     return s.length > n ? s.slice(0, n) + "…" : s;
   }}
 
+  function mitreAttackUrl(techId) {{
+    const clean = String(techId || "").trim().toUpperCase();
+    if (!MITRE_ID_RE.test(clean)) return "";
+    return "https://attack.mitre.org/techniques/" + clean.replace(".", "/") + "/";
+  }}
+
+  function mitreLinkHtml(techOrId) {{
+    const isObj = techOrId && typeof techOrId === "object";
+    const id = String(isObj ? (techOrId.id || "") : (techOrId || "")).trim().toUpperCase();
+    const name = isObj ? String(techOrId.name || "") : "";
+    if (!id) return "";
+    const url = mitreAttackUrl(id);
+    const title = name ? (id + " — " + name + " (MITRE ATT&CK)") : ("MITRE ATT&CK " + id);
+    if (!url) {{
+      return '<span class="tag mitre mono" title="' + esc(title) + '">' + esc(id) + '</span>';
+    }}
+    return (
+      '<a class="tag mitre mitre-link mono" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer" title="' + esc(title) + '">' +
+        esc(id) + '<span aria-hidden="true">&#8599;</span>' +
+      '</a>'
+    );
+  }}
+
   function verdictGlyph(v) {{
     const u = String(v || "").toUpperCase();
     if (u === "PASS") return "&#10003;";
@@ -1788,6 +2336,19 @@ tr.selected-row {{ background: var(--sky-soft); }}
     const u = String(v || "INCONCLUSIVE").toUpperCase();
     const cls = u === "PASS" ? "pass" : (u === "FAIL" ? "fail" : "inconclusive");
     return '<span class="vpill ' + cls + '">' + verdictGlyph(u) + ' ' + esc(u) + '</span>';
+  }}
+
+  function execStatusLabel(v) {{
+    const u = String(v || "INCONCLUSIVE").toUpperCase();
+    if (u === "PASS") return "Clean";
+    if (u === "FAIL") return "Failed";
+    return "Blind";
+  }}
+
+  function execStatusPillHtml(v) {{
+    const u = String(v || "INCONCLUSIVE").toUpperCase();
+    const cls = u === "PASS" ? "pass" : (u === "FAIL" ? "fail" : "inconclusive");
+    return '<span class="vpill ' + cls + '">' + verdictGlyph(u) + ' ' + execStatusLabel(u) + '</span>';
   }}
 
   function setStatus(msg, kind) {{
@@ -1866,6 +2427,17 @@ tr.selected-row {{ background: var(--sky-soft); }}
     return state.status.fleet[0];
   }}
 
+  function getEffectiveFleetScope(bundle) {{
+    const wsScope = state.status && state.status.fleet_scope;
+    if (wsScope && typeof wsScope.checked_hosts === "number") {{
+      return wsScope;
+    }}
+    if (bundle && bundle.fleet_scope) {{
+      return bundle.fleet_scope;
+    }}
+    return {{ checked_hosts: bundle ? 1 : 0, expected_hosts: state.expectedHosts || 1, coverage_pct: bundle ? 100.0 : 0.0 }};
+  }}
+
   function bindReceiptToSeal(receiptPath, pubPath, sha, fp, artifactLabel, statusText, statusClass) {{
     state.boundReceiptPath = receiptPath || null;
     state.boundPubPath = pubPath || null;
@@ -1874,20 +2446,36 @@ tr.selected-row {{ background: var(--sky-soft); }}
     state.boundArtifact = artifactLabel || "";
 
     const shaEl = document.getElementById("seal-sha");
+    const sumShaEl = document.getElementById("seal-summary-sha");
     const fpEl = document.getElementById("seal-fp");
     const artEl = document.getElementById("seal-artifact");
     const stEl = document.getElementById("seal-status");
+    const custBadge = document.getElementById("btn-cust-verify-badge");
     const pSha = document.getElementById("print-sha");
     const pFp = document.getElementById("print-fp");
 
     shaEl.textContent = sha ? shortHash(sha, 32) : "—";
     shaEl.title = sha || "";
+    if (sumShaEl) {{
+      sumShaEl.textContent = sha ? ("SHA-256: " + shortHash(sha, 14)) : "SHA-256: —";
+      sumShaEl.title = sha || "";
+    }}
     fpEl.textContent = fp ? shortHash(fp, 28) : "—";
     fpEl.title = fp || "";
     artEl.textContent = artifactLabel || "—";
     artEl.title = receiptPath || "";
-    stEl.textContent = statusText || (sha ? "VALID · MATCHED" : "AWAITING RECEIPT");
-    stEl.className = "seal-status " + (statusClass || (sha ? "valid" : "idle"));
+
+    const cls = statusClass || (sha ? "valid" : "idle");
+    const label = statusText || (sha ? "Receipt Verified (Ed25519)" : "AWAITING RECEIPT");
+    stEl.textContent = label;
+    stEl.className = "seal-status " + cls;
+
+    if (custBadge) {{
+      custBadge.className = "verify-pill-btn " + cls;
+      custBadge.textContent = cls === "valid"
+        ? "✓ Receipt Verified (Ed25519)"
+        : (cls === "rejected" ? "✕ Receipt Verification Failed" : "◇ Verify Receipt (Ed25519)");
+    }}
 
     if (pSha) pSha.textContent = sha || "—";
     if (pFp) pFp.textContent = fp || "—";
@@ -1899,6 +2487,69 @@ tr.selected-row {{ background: var(--sky-soft); }}
           sel.selectedIndex = i;
           break;
         }}
+      }}
+    }}
+  }}
+
+  function renderFleetScopePanels(bundle) {{
+    const scope = getEffectiveFleetScope(bundle);
+    const checked = Number(scope.checked_hosts || 0);
+    const expected = Number(scope.expected_hosts || 1);
+    const pct = Number(scope.coverage_pct || 0);
+    const pctStr = pct.toFixed(pct % 1 === 0 ? 0 : 1) + "%";
+    const ratioText = checked + " of " + expected + (expected === 1 ? " Host" : " Hosts");
+
+    let badgeText = "AWAITING RUN";
+    let badgeCls = "idle";
+    if (checked > 0 && checked >= expected) {{
+      badgeText = "100% IN-SCOPE";
+      badgeCls = "full";
+    }} else if (checked > 0) {{
+      badgeText = pctStr + " PARTIAL SCOPE";
+      badgeCls = "partial";
+    }}
+
+    const mRatio = document.getElementById("mssp-fleet-ratio");
+    const mBadge = document.getElementById("mssp-fleet-badge");
+    const mSub = document.getElementById("mssp-fleet-sub");
+    const mBar = document.getElementById("mssp-fleet-bar");
+    if (mRatio) mRatio.textContent = ratioText;
+    if (mBadge) {{
+      mBadge.textContent = badgeText;
+      mBadge.className = "scope-badge " + badgeCls;
+    }}
+    if (mSub) {{
+      mSub.textContent = checked > 0
+        ? (pctStr + " of in-scope devices cryptographically checked")
+        : "Run an assessment to prove 100% of in-scope devices were checked";
+    }}
+    if (mBar) {{
+      mBar.style.width = Math.max(0, Math.min(100, pct)).toFixed(1) + "%";
+      mBar.className = "scope-progress-fill" + (badgeCls === "partial" ? " partial" : "");
+    }}
+
+    const cRatio = document.getElementById("cust-fleet-ratio");
+    const cBadge = document.getElementById("cust-scope-badge");
+    const cSub = document.getElementById("cust-fleet-sub");
+    const cBar = document.getElementById("cust-fleet-bar");
+    const cMeta = document.getElementById("cust-fleet-meta");
+    if (cRatio) cRatio.textContent = ratioText;
+    if (cBadge) {{
+      cBadge.textContent = badgeText;
+      cBadge.className = "scope-badge " + badgeCls;
+    }}
+    if (cSub) {{
+      cSub.textContent = pctStr + " of in-scope devices checked (" + checked + " / " + expected + ")";
+    }}
+    if (cBar) {{
+      cBar.style.width = Math.max(0, Math.min(100, pct)).toFixed(1) + "%";
+      cBar.className = "scope-progress-fill" + (badgeCls === "partial" ? " partial" : "");
+    }}
+    if (cMeta) {{
+      if (bundle) {{
+        cMeta.textContent = "Active target: " + (bundle.host || bundle.label) + (bundle.created_at ? (" · " + bundle.created_at.slice(0, 19).replace("T", " ") + " UTC") : "");
+      }} else {{
+        cMeta.textContent = "Run an assessment to prove in-scope host coverage.";
       }}
     }}
   }}
@@ -1924,13 +2575,22 @@ tr.selected-row {{ background: var(--sky-soft); }}
         deltaEl.style.display = "flex";
         deltaEl.innerHTML =
           '<span class="delta-pill"><b>Coverage:</b> <span class="mono">' + esc(m.before_coverage_pct_str || "0%") + ' &rarr; ' + esc(m.after_coverage_pct_str || "0%") + '</span></span>' +
-          '<span class="delta-pill"><b>INCONCLUSIVE Burn-Down:</b> <span class="mono">' + esc(m.before_inconclusive_count) + ' &rarr; ' + esc(m.after_inconclusive_count) + ' (' + esc(m.inconclusive_burndown_pct_str || "0%") + ')</span></span>' +
+          '<span class="delta-pill"><b>Blind Burn-Down:</b> <span class="mono">' + esc(m.before_inconclusive_count) + ' &rarr; ' + esc(m.after_inconclusive_count) + ' (' + esc(m.inconclusive_burndown_pct_str || "0%") + ')</span></span>' +
           '<span class="delta-pill"><b>Regressions:</b> <span class="mono">' + esc(m.regression_count || 0) + '</span></span>' +
           '<span class="delta-pill"><b>Elapsed &Delta;t:</b> <span class="mono">' + esc(m.elapsed_human || "n/a") + '</span></span>';
       }} else {{
         deltaEl.style.display = "none";
         deltaEl.innerHTML = "";
       }}
+    }});
+
+    // Sync active filter state on Customer KPI tiles
+    const tileBtns = document.querySelectorAll("#cust-rollup-tiles .kpi-filter-btn");
+    tileBtns.forEach(function(btn) {{
+      const vf = btn.getAttribute("data-verdict-filter");
+      const isActive = state.customerFilter === vf;
+      btn.classList.toggle("active-filter", isActive);
+      btn.setAttribute("aria-pressed", String(isActive));
     }});
   }}
 
@@ -1951,7 +2611,7 @@ tr.selected-row {{ background: var(--sky-soft); }}
       const liveTag = b.is_live_host ? '<span class="tag live">LIVE HOST</span>' : '<span class="tag">SAVED TENANT</span>';
       const kindTag = '<span class="tag">' + esc(String(b.run_kind || "").toUpperCase()) + '</span>';
       const mitreTags = (b.mitre_ids || []).slice(0, 5).map(function(id) {{
-        return '<span class="tag mitre mono">' + esc(id) + '</span>';
+        return mitreLinkHtml(id);
       }}).join("");
       const pciTags = (b.pci_dss_refs || []).slice(0, 3).map(function(ref) {{
         return '<span class="tag pci">' + esc(ref) + '</span>';
@@ -1988,7 +2648,7 @@ tr.selected-row {{ background: var(--sky-soft); }}
     const checksBox = document.getElementById("checks-container");
     const cwBox = document.getElementById("crosswalk-container");
     if (!bundle || !bundle.checks || !bundle.checks.length) {{
-      checksBox.innerHTML = '<div class="empty-state"><h3>Awaiting Live Host Run</h3><p>Check verdicts, copy-paste auditpol remediations, and INCONCLUSIVE privilege gates appear here immediately after an assessment.</p></div>';
+      checksBox.innerHTML = '<div class="empty-state"><h3>Awaiting Live Host Run</h3><p>Plain-English ELI5 risks, technical check verdicts, copy-paste auditpol remediations, and INCONCLUSIVE privilege gates appear here immediately after an assessment.</p></div>';
       cwBox.innerHTML = '<div class="empty-state"><p style="margin:0">Run an assessment to generate the check-level MITRE ATT&amp;CK &rarr; PCI-DSS v4.0.1 crosswalk.</p></div>';
       return;
     }}
@@ -2000,7 +2660,7 @@ tr.selected-row {{ background: var(--sky-soft); }}
       const isOpen = state.expandedCheckIds.has(chk.test_id);
       const v = String(chk.verdict || "INCONCLUSIVE").toUpperCase();
       const mitreBadges = (chk.mitre_techniques || []).map(function(t) {{
-        return '<span class="tag mitre mono" title="' + esc(t.name) + '">' + esc(t.id) + '</span>';
+        return mitreLinkHtml(t);
       }}).join("");
       const compBadges = (chk.compact_compliance || chk.compliance_refs || []).map(function(r) {{
         const cls = r.toUpperCase().startsWith("PCI") ? "pci" : "soc2";
@@ -2012,11 +2672,13 @@ tr.selected-row {{ background: var(--sky-soft); }}
 
       checkRows.push(
         '<tr class="clickable" data-check-id="' + esc(chk.test_id) + '">' +
-          '<td><div class="mono" style="font-weight:800;color:var(--sky)">' + esc(chk.test_id) + '</div>' +
-              '<div style="font-weight:600;margin-top:2px">' + esc(chk.title) + '</div></td>' +
+          '<td><div class="eli5-title">' + esc(chk.eli5_title || chk.title) + '</div>' +
+              '<div class="eli5-risk">' + esc(chk.eli5_risk || "") + '</div></td>' +
+          '<td><div class="mono" style="font-weight:800;color:var(--sky);font-size:12px">' + esc(chk.test_id) + '</div>' +
+              '<div style="font-weight:600;margin-top:2px;font-size:12.5px">' + esc(chk.title) + '</div></td>' +
           '<td>' + transHtml + verdictPillHtml(v) + '</td>' +
-          '<td><div class="tags-row">' + mitreBadges + '</div><div class="tags-row" style="margin-top:5px">' + compBadges + '</div></td>' +
-          '<td style="color:var(--text-muted);font-size:12.5px">' + esc(chk.rationale) + '</td>' +
+          '<td><div class="tags-row">' + compBadges + mitreBadges + '</div></td>' +
+          '<td style="color:var(--text-muted);font-size:12px">' + esc(chk.rationale) + '</td>' +
           '<td class="mono" style="font-size:11.5px;color:var(--text-dim);white-space:nowrap">' + (isOpen ? 'Hide &#9652;' : 'Inspect &#9662;') + '</td>' +
         '</tr>'
       );
@@ -2043,12 +2705,20 @@ tr.selected-row {{ background: var(--sky-soft); }}
             '</div>';
         }}
 
+        const execBox = chk.exec_summary
+          ? '<div class="exec-summary-box"><div class="exec-summary-lbl">Executive Summary</div><div class="exec-summary-text">' + esc(chk.exec_summary) + '</div></div>'
+          : '';
+        const apiLine = chk.win32_api
+          ? '<div style="font-size:11.5px;color:var(--text-muted);margin-bottom:8px"><b>Win32 / OS Surface:</b> <span class="mono">' + esc(chk.win32_api) + '</span></div>'
+          : '';
         const bindBtn = chk.receipt_path
-          ? '<button type="button" class="btn-sm" data-bind-idx="' + String(idx) + '">Bind Receipt to Match Seal</button>'
+          ? '<button type="button" class="btn-sm" data-bind-idx="' + String(idx) + '">Verify Receipt in Match Seal</button>'
           : '';
 
         checkRows.push(
-          '<tr class="drawer-row"><td colspan="5">' +
+          '<tr class="drawer-row"><td colspan="6">' +
+            execBox +
+            apiLine +
             drawerBody +
             '<div style="margin-top:9px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;color:var(--text-dim)">' +
               '<span class="mono">Reason Codes: ' + esc((chk.reason_codes || []).join(", ") || "none") + ' · SHA-256: ' + esc(shortHash(chk.receipt_sha256, 20)) + '</span>' +
@@ -2059,7 +2729,7 @@ tr.selected-row {{ background: var(--sky-soft); }}
       }}
 
       const techDetails = (chk.mitre_techniques || []).map(function(t) {{
-        return '<div><span class="mono" style="color:var(--sky);font-weight:700">' + esc(t.id) + '</span> — ' + esc(t.name) + '</div>';
+        return '<div style="margin-bottom:4px">' + mitreLinkHtml(t) + ' <span style="color:var(--text-sec)">' + esc(t.name) + '</span></div>';
       }}).join("");
       const allControls = (chk.pci_dss_refs || []).concat(chk.soc2_refs || []).map(function(ref) {{
         const cls = ref.toUpperCase().startsWith("PCI") ? "pci" : "soc2";
@@ -2078,18 +2748,19 @@ tr.selected-row {{ background: var(--sky-soft); }}
 
     checksBox.innerHTML =
       '<table><thead><tr>' +
-        '<th style="width:24%">Check</th>' +
-        '<th style="width:14%">Verdict</th>' +
-        '<th style="width:24%">MITRE &amp; Compliance</th>' +
-        '<th style="width:30%">Deterministic Evidence Rule</th>' +
-        '<th style="width:8%">Drawer</th>' +
+        '<th style="width:24%">Plain-English Risk (ELI5)</th>' +
+        '<th style="width:17%">Check</th>' +
+        '<th style="width:11%">Verdict</th>' +
+        '<th style="width:21%">Compliance &amp; MITRE</th>' +
+        '<th style="width:20%">Evidence Rule</th>' +
+        '<th style="width:7%">Drawer</th>' +
       '</tr></thead><tbody>' + checkRows.join("") + '</tbody></table>';
 
     let driftFooter = "";
     if (bundle.drift_alignment) {{
       const da = bundle.drift_alignment;
       const dBadges = (da.techniques || []).map(function(t) {{
-        return '<span class="tag mitre mono">' + esc(t.id) + '</span>';
+        return mitreLinkHtml(t);
       }}).concat((da.pci_dss_refs || []).concat(da.soc2_refs || []).map(function(r) {{
         const cls = r.toUpperCase().startsWith("PCI") ? "pci" : "soc2";
         return '<span class="tag ' + cls + '">' + esc(r) + '</span>';
@@ -2114,46 +2785,110 @@ tr.selected-row {{ background: var(--sky-soft); }}
     document.getElementById("portal-mssp").textContent = state.mssp || "SecValMSSP";
     document.getElementById("portal-client").textContent = (bundle && bundle.tenant) || state.client || "Customer";
 
-    const compEl = document.getElementById("cust-compliance-badges");
-    const cardsEl = document.getElementById("customer-cards");
+    const tableEl = document.getElementById("customer-table-container");
+    const filterLbl = document.getElementById("cust-active-filter-label");
+    const resetBtn = document.getElementById("btn-cust-filter-reset");
 
     if (!bundle || !bundle.checks || !bundle.checks.length) {{
-      compEl.innerHTML = '<span class="tag">PCI-DSS 4.0.1</span><span class="tag soc2">SOC 2 CC7.2</span>';
-      cardsEl.innerHTML =
-        '<div class="empty-state" style="grid-column:1 / -1"><h3>No Verified Telemetry Receipt Loaded</h3>' +
+      if (filterLbl) filterLbl.textContent = "";
+      if (resetBtn) resetBtn.style.display = "none";
+      tableEl.innerHTML =
+        '<div class="empty-state"><h3>No Verified Telemetry Receipt Loaded</h3>' +
         '<p>Switch to <b>MSSP Multi-Tenant Command</b> and run a live host assessment to populate this white-labeled portal from the exact same signed receipt.</p></div>';
       return;
     }}
 
-    const compPills = (bundle.compact_compliance || []).map(function(r) {{
-      const cls = r.toUpperCase().startsWith("PCI") ? "pci" : "soc2";
-      return '<span class="tag ' + cls + '">' + esc(r) + '</span>';
-    }}).join("");
-    compEl.innerHTML = compPills || '<span class="tag">PCI-DSS 4.0.1</span><span class="tag soc2">SOC 2: CC7.2</span>';
+    const allChecks = bundle.checks;
+    const filtered = state.customerFilter
+      ? allChecks.filter(function(chk) {{ return String(chk.verdict || "").toUpperCase() === state.customerFilter; }})
+      : allChecks;
 
-    cardsEl.innerHTML = bundle.checks.map(function(chk) {{
-      const cs = chk.customer_summary || {{}};
+    if (state.customerFilter) {{
+      if (filterLbl) filterLbl.textContent = "Filtered: " + execStatusLabel(state.customerFilter) + " (" + filtered.length + " of " + allChecks.length + ")";
+      if (resetBtn) resetBtn.style.display = "inline-flex";
+    }} else {{
+      if (filterLbl) filterLbl.textContent = "Showing all " + allChecks.length + " checks";
+      if (resetBtn) resetBtn.style.display = "none";
+    }}
+
+    if (!filtered.length) {{
+      tableEl.innerHTML =
+        '<div class="empty-state"><h3>No Checks Match "' + esc(execStatusLabel(state.customerFilter)) + '"</h3>' +
+        '<p>Click <b>Show All Checks</b> or select another rollup tile above to view the full assessment.</p></div>';
+      return;
+    }}
+
+    const rows = [];
+    filtered.forEach(function(chk) {{
+      const origIdx = allChecks.indexOf(chk);
       const v = String(chk.verdict || "INCONCLUSIVE").toUpperCase();
-      const pills = (chk.compact_compliance || []).map(function(r) {{
+      const isOpen = state.expandedCustomerIds.has(chk.test_id);
+      const compPills = (chk.compact_compliance || []).map(function(r) {{
         const cls = r.toUpperCase().startsWith("PCI") ? "pci" : "soc2";
         return '<span class="tag ' + cls + '">' + esc(r) + '</span>';
       }}).join("");
+      const mitreLinks = (chk.mitre_techniques || []).map(function(t) {{
+        return mitreLinkHtml(t);
+      }}).join("");
       const beforeNote = chk.before_verdict
-        ? '<span class="mono" style="font-size:11px;color:var(--text-dim)">' + esc(chk.before_verdict) + ' &rarr; </span>'
+        ? '<div class="mono" style="font-size:10.5px;color:var(--text-dim);margin-bottom:3px">' + esc(execStatusLabel(chk.before_verdict)) + ' &rarr;</div>'
         : '';
 
-      return (
-        '<article class="exec-card">' +
-          '<div class="exec-card-top">' +
-            '<h3>' + esc(chk.title) + '</h3>' +
-            '<div>' + beforeNote + verdictPillHtml(v) + '</div>' +
-          '</div>' +
-          '<div class="exec-headline">' + esc(cs.headline || chk.test_id) + '</div>' +
-          '<p class="exec-body">' + esc(cs.body || chk.rationale) + '</p>' +
-          '<div class="tags-row" style="margin-top:auto">' + pills + '</div>' +
-        '</article>'
+      rows.push(
+        '<tr class="clickable" data-cust-check-id="' + esc(chk.test_id) + '">' +
+          '<td>' +
+            '<div class="eli5-title">' + esc(chk.eli5_title || chk.title) + '</div>' +
+            '<div class="eli5-risk">' + esc(chk.eli5_risk || "") + '</div>' +
+            '<span class="eli5-cue">' + (isOpen ? 'Hide details &#9652;' : 'Expand details &#9662;') + '</span>' +
+          '</td>' +
+          '<td>' + beforeNote + execStatusPillHtml(v) + '</td>' +
+          '<td><div class="tags-row">' + compPills + mitreLinks + '</div></td>' +
+        '</tr>'
       );
-    }}).join("");
+
+      if (isOpen) {{
+        const rem = chk.remediation || {{}};
+        const obsObj = chk.observation || {{}};
+        let rawEvidenceText = "";
+        try {{ rawEvidenceText = JSON.stringify(obsObj, null, 2); }} catch (e) {{ rawEvidenceText = String(obsObj); }}
+        const remNote = v === "INCONCLUSIVE"
+          ? (rem.why_inconclusive || chk.rationale)
+          : (v === "FAIL" ? ((rem.gpo_path ? (rem.gpo_path + " · ") : "") + (rem.cmd || chk.rationale)) : (rem.blocker || chk.rationale));
+        const verifyBtn = chk.receipt_path
+          ? '<button type="button" class="btn-sm" data-cust-bind-idx="' + String(origIdx) + '">Verify This Receipt</button>'
+          : '';
+
+        rows.push(
+          '<tr class="drawer-row cust-drawer-row"><td colspan="3">' +
+            '<div class="exec-summary-box">' +
+              '<div class="exec-summary-lbl">Executive Summary</div>' +
+              '<div class="exec-summary-text">' + esc(chk.exec_summary || (chk.customer_summary && chk.customer_summary.body) || chk.rationale) + '</div>' +
+            '</div>' +
+            '<div class="tech-meta-grid">' +
+              '<div><div class="kv-lbl">Technical Check ID</div><div class="kv-val mono">' + esc(chk.test_id) + (chk.rule_version ? (' (' + esc(chk.rule_version) + ')') : '') + '</div></div>' +
+              '<div><div class="kv-lbl">Win32 API / OS Telemetry Queried</div><div class="kv-val mono">' + esc(chk.win32_api || "Read-only Windows telemetry query") + '</div></div>' +
+              '<div><div class="kv-lbl">Observed Evidence Rule</div><div class="kv-val">' + esc(chk.rationale || "—") + '</div></div>' +
+              '<div><div class="kv-lbl">Remediation / Next Step</div><div class="kv-val">' + esc(remNote || "—") + '</div></div>' +
+            '</div>' +
+            '<details class="raw-evidence-details">' +
+              '<summary>Inspect Raw Telemetry Evidence &amp; Reason Codes (' + esc((chk.reason_codes || []).join(", ") || "none") + ')</summary>' +
+              '<pre class="raw-evidence-pre mono">' + esc(rawEvidenceText) + '</pre>' +
+            '</details>' +
+            '<div style="margin-top:9px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;color:var(--text-dim)">' +
+              '<span class="mono">Signed Receipt SHA-256: ' + esc(shortHash(chk.receipt_sha256, 24)) + '</span>' +
+              verifyBtn +
+            '</div>' +
+          '</td></tr>'
+        );
+      }}
+    }});
+
+    tableEl.innerHTML =
+      '<table><thead><tr>' +
+        '<th style="width:45%">Plain-English Risk (ELI5)</th>' +
+        '<th style="width:15%">Status</th>' +
+        '<th style="width:40%">Compliance &amp; Framework</th>' +
+      '</tr></thead><tbody>' + rows.join("") + '</tbody></table>';
   }}
 
   function populateTamperSelect() {{
@@ -2180,7 +2915,7 @@ tr.selected-row {{ background: var(--sky-soft); }}
 
   function sealPresentation(sigVerified, hasPubKey) {{
     if (sigVerified === true) {{
-      return ["VALID · MATCHED", "valid"];
+      return ["Receipt Verified (Ed25519)", "valid"];
     }}
     if (hasPubKey) {{
       return ["SIGNATURE INVALID", "rejected"];
@@ -2198,8 +2933,12 @@ tr.selected-row {{ background: var(--sky-soft); }}
 
     const msspIn = document.getElementById("input-mssp");
     const clientIn = document.getElementById("input-client");
+    const expIn = document.getElementById("input-expected-hosts");
     if (document.activeElement !== msspIn) msspIn.value = state.mssp;
     if (document.activeElement !== clientIn) clientIn.value = state.client;
+    if (expIn && document.activeElement !== expIn) {{
+      expIn.value = state.expectedHosts != null ? String(state.expectedHosts) : "";
+    }}
 
     const active = getActiveBundle();
     if (active) {{
@@ -2220,6 +2959,7 @@ tr.selected-row {{ background: var(--sky-soft); }}
     }}
 
     populateTamperSelect();
+    renderFleetScopePanels(active);
     renderTruthBars(active);
     renderFleetQueue();
     renderChecksAndCrosswalk(active);
@@ -2235,6 +2975,7 @@ tr.selected-row {{ background: var(--sky-soft); }}
         if (data.labels.mssp) state.mssp = data.labels.mssp;
         if (data.labels.client) state.client = data.labels.client;
       }}
+      state.expectedHosts = data.expected_hosts != null ? Number(data.expected_hosts) : null;
       renderAll();
     }} catch (err) {{
       setStatus("Failed to load local Control Plane status: " + err.message, "err");
@@ -2265,14 +3006,35 @@ tr.selected-row {{ background: var(--sky-soft); }}
   }}
 
   async function syncLabels() {{
+    const expIn = document.getElementById("input-expected-hosts");
+    const rawExp = expIn ? expIn.value.trim() : "";
+    const parsedExp = rawExp ? Number(rawExp) : null;
+    if (parsedExp !== null && (!Number.isInteger(parsedExp) || parsedExp < 1)) {{
+      setStatus("Expected Hosts must be a positive integer.", "err");
+      return;
+    }}
+    state.expectedHosts = parsedExp;
     try {{
-      await apiPost("/api/labels", {{ mssp: state.mssp, client: state.client }});
-    }} catch (e) {{}}
+      const res = await apiPost("/api/labels", {{
+        mssp: state.mssp,
+        client: state.client,
+        expected_hosts: state.expectedHosts,
+      }});
+      if (state.status && res.fleet_scope) {{
+        state.status.fleet_scope = res.fleet_scope;
+        state.status.expected_hosts = res.expected_hosts;
+        renderFleetScopePanels(getActiveBundle());
+      }}
+    }} catch (e) {{
+      setStatus("Label update error: " + e.message, "err");
+    }}
   }}
 
   function selectFleetBundle(id) {{
     state.selectedFleetId = id;
     state.expandedCheckIds.clear();
+    state.expandedCustomerIds.clear();
+    state.customerFilter = null;
     renderAll();
   }}
 
@@ -2282,6 +3044,27 @@ tr.selected-row {{ background: var(--sky-soft); }}
     renderChecksAndCrosswalk(getActiveBundle());
   }}
 
+  function toggleCustomerDrawer(testId) {{
+    if (state.expandedCustomerIds.has(testId)) state.expandedCustomerIds.delete(testId);
+    else state.expandedCustomerIds.add(testId);
+    renderCustomerPortal(getActiveBundle());
+  }}
+
+  function toggleCustomerFilter(verdict) {{
+    state.customerFilter = (state.customerFilter === verdict) ? null : verdict;
+    renderTruthBars(getActiveBundle());
+    renderCustomerPortal(getActiveBundle());
+  }}
+
+  function openMatchSealDrawer(scrollIntoView) {{
+    const drawer = document.getElementById("tamper-drawer");
+    if (drawer) drawer.classList.add("open");
+    if (scrollIntoView) {{
+      const seal = document.getElementById("match-seal");
+      if (seal && seal.scrollIntoView) seal.scrollIntoView({{ behavior: "smooth", block: "nearest" }});
+    }}
+  }}
+
   function bindCheckReceipt(ev, chk) {{
     if (ev && ev.stopPropagation) ev.stopPropagation();
     const recPath = chk.receipt_path || "";
@@ -2289,7 +3072,7 @@ tr.selected-row {{ background: var(--sky-soft); }}
     const artName = recPath ? recPath.split(/[\\\\/]/).pop() : chk.test_id;
     const sealState = sealPresentation(chk.signature_verified, Boolean(pubPath));
     bindReceiptToSeal(recPath, pubPath, chk.receipt_sha256 || "", chk.pubkey_fingerprint || "", artName, sealState[0], sealState[1]);
-    document.getElementById("tamper-drawer").classList.add("open");
+    openMatchSealDrawer(true);
     setStatus(
       chk.signature_verified
         ? ("Bound verified " + chk.test_id + " receipt to Cryptographic Match Seal.")
@@ -2307,11 +3090,13 @@ tr.selected-row {{ background: var(--sky-soft); }}
     setBusy(true);
     setStatus("Running strictly read-only telemetry assessment and signing DSSE v1 Ed25519 receipts…");
     try {{
-      const res = await apiPost("/api/assess", {{
+      const payload = {{
         mssp: state.mssp,
         client: state.client,
         target_slot: slot || "auto",
-      }});
+      }};
+      if (state.expectedHosts != null) payload.expected_hosts = state.expectedHosts;
+      const res = await apiPost("/api/assess", payload);
       state.selectedFleetId = res.fleet_id || null;
       await refreshStatus();
       setStatus(
@@ -2418,7 +3203,7 @@ tr.selected-row {{ background: var(--sky-soft); }}
         res.receipt_sha256 || state.boundSha,
         res.pubkey_fingerprint || state.boundFp,
         artName,
-        res.tamper_simulated ? "TAMPER TRAP: REJECTED" : (isOk ? "VALID · MATCHED" : "REJECTED"),
+        res.tamper_simulated ? "TAMPER TRAP: REJECTED" : (isOk ? "Receipt Verified (Ed25519)" : "REJECTED"),
         isOk ? "valid" : "rejected"
       );
     }} catch (err) {{
@@ -2475,6 +3260,7 @@ tr.selected-row {{ background: var(--sky-soft); }}
   document.getElementById("btn-issue-copy").addEventListener("click", copyIssueSummary);
   document.getElementById("btn-theme").addEventListener("click", toggleTheme);
   document.getElementById("btn-toggle-tamper").addEventListener("click", toggleTamperDrawer);
+  document.getElementById("btn-cust-verify-badge").addEventListener("click", function() {{ openMatchSealDrawer(true); }});
   document.getElementById("btn-copy-verify-cli").addEventListener("click", copyVerifyCli);
   document.getElementById("btn-verify-intact").addEventListener("click", function() {{ runVerifyApi(false); }});
   document.getElementById("btn-verify-tamper").addEventListener("click", function() {{ runVerifyApi(true); }});
@@ -2482,13 +3268,25 @@ tr.selected-row {{ background: var(--sky-soft); }}
   document.getElementById("input-mssp").addEventListener("change", syncLabels);
   document.getElementById("input-client").addEventListener("input", onLabelsInput);
   document.getElementById("input-client").addEventListener("change", syncLabels);
+  document.getElementById("input-expected-hosts").addEventListener("change", syncLabels);
   document.getElementById("btn-run-assess").addEventListener("click", function() {{ runAssess("auto"); }});
   document.getElementById("btn-relaunch-uac").addEventListener("click", relaunchElevated);
   document.getElementById("btn-compare").addEventListener("click", runCompare);
   document.getElementById("btn-save-tenant").addEventListener("click", function() {{ runAssess("tenant"); }});
   document.getElementById("btn-export-pdf").addEventListener("click", exportExecutivePdf);
+  document.getElementById("btn-cust-filter-reset").addEventListener("click", function() {{
+    state.customerFilter = null;
+    renderTruthBars(getActiveBundle());
+    renderCustomerPortal(getActiveBundle());
+  }});
+
+  document.getElementById("cust-rollup-tiles").addEventListener("click", function(ev) {{
+    const btn = ev.target && ev.target.closest ? ev.target.closest("button[data-verdict-filter]") : null;
+    if (btn) toggleCustomerFilter(btn.getAttribute("data-verdict-filter"));
+  }});
 
   document.getElementById("fleet-container").addEventListener("click", function(ev) {{
+    if (ev.target && ev.target.closest && ev.target.closest("a")) return;
     const row = ev.target && ev.target.closest ? ev.target.closest("tr[data-fleet-id]") : null;
     if (row) selectFleetBundle(row.getAttribute("data-fleet-id"));
   }});
@@ -2496,6 +3294,7 @@ tr.selected-row {{ background: var(--sky-soft); }}
   document.getElementById("checks-container").addEventListener("click", function(ev) {{
     const target = ev.target;
     if (!target || !target.closest) return;
+    if (target.closest("a")) return;
     const bundle = getActiveBundle();
     const checks = (bundle && bundle.checks) || [];
     const copyBtn = target.closest("button[data-copy-idx]");
@@ -2512,6 +3311,22 @@ tr.selected-row {{ background: var(--sky-soft); }}
     }}
     const row = target.closest("tr[data-check-id]");
     if (row) toggleCheckDrawer(row.getAttribute("data-check-id"));
+  }});
+
+  document.getElementById("customer-table-container").addEventListener("click", function(ev) {{
+    const target = ev.target;
+    if (!target || !target.closest) return;
+    if (target.closest("a")) return;
+    const bundle = getActiveBundle();
+    const checks = (bundle && bundle.checks) || [];
+    const bindBtn = target.closest("button[data-cust-bind-idx]");
+    if (bindBtn) {{
+      const chk = checks[Number(bindBtn.getAttribute("data-cust-bind-idx"))];
+      if (chk) bindCheckReceipt(ev, chk);
+      return;
+    }}
+    const row = target.closest("tr[data-cust-check-id]");
+    if (row) toggleCustomerDrawer(row.getAttribute("data-cust-check-id"));
   }});
 
   try {{
@@ -2542,12 +3357,14 @@ class ControlPlaneServer(ThreadingHTTPServer):
         client: str | None = None,
         mssp: str | None = None,
         quiet: bool = True,
+        expected_hosts: int | None = None,
     ):
         self.workdir = Path(workdir).resolve() if workdir is not None else Path.cwd().resolve()
         self.workdir.mkdir(parents=True, exist_ok=True)
         self.token = secrets.token_urlsafe(32)
         self.mssp_label = sanitize_client_label(mssp) or DEFAULT_MSSP_NAME
         self.client_label = sanitize_client_label(client) or DEFAULT_CLIENT_NAME
+        self.expected_hosts = _parse_expected_hosts(expected_hosts)
         self.quiet = quiet
         self._op_lock = threading.Lock()
         self._thread: threading.Thread | None = None
@@ -2591,6 +3408,39 @@ class _ControlPlaneHandler(BaseHTTPRequestHandler):
         if not self.server.quiet:
             super().log_message(format, *args)
 
+    def _drain_small_request_body(self) -> None:
+        """Safely drain a small unread request body (<= 64 KB) before early 403 rejection.
+
+        Prevents Windows Winsock from emitting a TCP RST (`WinError 10053`) when closing
+        a socket that still has unread request payload bytes in its receive buffer.
+        """
+        if getattr(self, "_body_consumed", False):
+            return
+        self._body_consumed = True
+        if self.headers.get_all("Transfer-Encoding"):
+            return
+        cl_headers = self.headers.get_all("Content-Length") or []
+        if len(cl_headers) != 1:
+            return
+        cl_raw = cl_headers[0].strip()
+        if not cl_raw.isascii() or not cl_raw.isdigit():
+            return
+        length = int(cl_raw)
+        if length <= 0 or length > _DRAIN_MAX_BYTES:
+            return
+        prev_timeout = None
+        try:
+            prev_timeout = self.connection.gettimeout()
+            self.connection.settimeout(0.5)
+            self.rfile.read(length)
+        except OSError:
+            pass
+        finally:
+            try:
+                self.connection.settimeout(prev_timeout)
+            except OSError:
+                pass
+
     def _send_bytes(
         self,
         status: int,
@@ -2611,37 +3461,32 @@ class _ControlPlaneHandler(BaseHTTPRequestHandler):
                 self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
+        self.wfile.flush()
 
     def _send_json(self, status: int, payload: dict[str, Any]) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self._send_bytes(status, body, "application/json; charset=utf-8")
 
+    def _reject_forbidden(self, error_message: str) -> bool:
+        if getattr(self, "command", "").upper() == "POST":
+            self._drain_small_request_body()
+        self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": error_message})
+        return False
+
     def _check_localhost_host(self) -> bool:
         hosts = self.headers.get_all("Host") or []
         if len(hosts) != 1 or not _is_valid_localhost_host(hosts[0], self.server.port):
-            self._send_json(
-                HTTPStatus.FORBIDDEN,
-                {"ok": False, "error": "Forbidden: non-localhost or invalid Host header rejected"},
-            )
-            return False
+            return self._reject_forbidden("Forbidden: non-localhost or invalid Host header rejected")
         return True
 
     def _check_origin_headers(self, *, require_same_origin_fetch: bool = False) -> bool:
         origins = self.headers.get_all("Origin") or []
         if len(origins) > 1 or (len(origins) == 1 and not _is_valid_localhost_origin(origins[0], self.server.port)):
-            self._send_json(
-                HTTPStatus.FORBIDDEN,
-                {"ok": False, "error": "Forbidden: cross-origin or invalid Origin header rejected"},
-            )
-            return False
+            return self._reject_forbidden("Forbidden: cross-origin or invalid Origin header rejected")
         if require_same_origin_fetch:
             fetch_sites = self.headers.get_all("Sec-Fetch-Site") or []
             if len(fetch_sites) > 1 or (len(fetch_sites) == 1 and not _is_valid_fetch_site(fetch_sites[0])):
-                self._send_json(
-                    HTTPStatus.FORBIDDEN,
-                    {"ok": False, "error": "Forbidden: cross-site Sec-Fetch-Site header rejected"},
-                )
-                return False
+                return self._reject_forbidden("Forbidden: cross-site Sec-Fetch-Site header rejected")
         return True
 
     def _check_post_auth(self) -> bool:
@@ -2651,22 +3496,14 @@ class _ControlPlaneHandler(BaseHTTPRequestHandler):
             return False
         referers = self.headers.get_all("Referer") or []
         if len(referers) > 1 or (len(referers) == 1 and not _is_valid_localhost_referer(referers[0], self.server.port)):
-            self._send_json(
-                HTTPStatus.FORBIDDEN,
-                {"ok": False, "error": "Forbidden: cross-origin Referer header rejected"},
-            )
-            return False
+            return self._reject_forbidden("Forbidden: cross-origin Referer header rejected")
         tokens = self.headers.get_all("X-Verimetry-Token") or []
         provided = tokens[0] if len(tokens) == 1 else ""
         if len(tokens) != 1 or not hmac.compare_digest(
             provided.encode("utf-8"),
             self.server.token.encode("utf-8"),
         ):
-            self._send_json(
-                HTTPStatus.FORBIDDEN,
-                {"ok": False, "error": "Forbidden: missing or invalid X-Verimetry-Token"},
-            )
-            return False
+            return self._reject_forbidden("Forbidden: missing or invalid X-Verimetry-Token")
         return True
 
     def _read_json_body(self) -> tuple[bool, dict[str, Any]]:
@@ -2691,7 +3528,9 @@ class _ControlPlaneHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"ok": False, "error": "Request body too large"})
             return False, {}
         if length == 0:
+            self._body_consumed = True
             return True, {}
+        self._body_consumed = True
         raw = self.rfile.read(length)
         try:
             parsed = json.loads(raw.decode("utf-8"))
@@ -2704,6 +3543,7 @@ class _ControlPlaneHandler(BaseHTTPRequestHandler):
         return True, parsed
 
     def do_GET(self) -> None:  # noqa: N802
+        self._body_consumed = False
         if not self._check_localhost_host():
             return
         path = urlsplit(self.path).path
@@ -2744,6 +3584,7 @@ class _ControlPlaneHandler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Not found: {path}"})
 
     def do_POST(self) -> None:  # noqa: N802
+        self._body_consumed = False
         if not self._check_post_auth():
             return
         path = urlsplit(self.path).path
@@ -2771,6 +3612,7 @@ class _ControlPlaneHandler(BaseHTTPRequestHandler):
             self.server.workdir,
             mssp_label=self.server.mssp_label,
             client_label=self.server.client_label,
+            expected_hosts=self.server.expected_hosts,
         )
         self._send_json(
             HTTPStatus.OK,
@@ -2794,6 +3636,18 @@ class _ControlPlaneHandler(BaseHTTPRequestHandler):
             self.server.mssp_label = mssp
         if client:
             self.server.client_label = client
+        if "expected_hosts" in body:
+            try:
+                self.server.expected_hosts = _parse_expected_hosts(body.get("expected_hosts"))
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                return
+        ws = _discover_workspace_state(
+            self.server.workdir,
+            mssp_label=self.server.mssp_label,
+            client_label=self.server.client_label,
+            expected_hosts=self.server.expected_hosts,
+        )
         self._send_json(
             HTTPStatus.OK,
             {
@@ -2802,6 +3656,8 @@ class _ControlPlaneHandler(BaseHTTPRequestHandler):
                     "mssp": self.server.mssp_label,
                     "client": self.server.client_label,
                 },
+                "expected_hosts": self.server.expected_hosts,
+                "fleet_scope": ws["fleet_scope"],
             },
         )
 
@@ -2811,6 +3667,19 @@ class _ControlPlaneHandler(BaseHTTPRequestHandler):
             client = sanitize_client_label(body.get("client")) or self.server.client_label
             self.server.mssp_label = mssp
             self.server.client_label = client
+
+            req_fleet_scope = body.get("fleet_scope") if isinstance(body.get("fleet_scope"), Mapping) else {}
+            if "expected_hosts" in body or "expected_hosts" in req_fleet_scope:
+                raw_expected = (
+                    body.get("expected_hosts")
+                    if "expected_hosts" in body
+                    else req_fleet_scope.get("expected_hosts")
+                )
+                try:
+                    self.server.expected_hosts = _parse_expected_hosts(raw_expected)
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                    return
 
             mode_req = str(body.get("mode") or "auto").strip().lower()
             if mode_req not in ("auto", "live", "demo"):
@@ -2934,6 +3803,7 @@ class _ControlPlaneHandler(BaseHTTPRequestHandler):
             checks = [_enrich_check_item(c, public_key_path=str(pub_path)) for c in load_directory_verdicts(out_dir)]
             counts = count_verdicts(checks)
             primary = checks[0] if checks else {}
+            assess_scope = compute_fleet_scope(checked_hosts=1, expected_hosts=self.server.expected_hosts)
 
             self._send_json(
                 HTTPStatus.OK,
@@ -2942,6 +3812,7 @@ class _ControlPlaneHandler(BaseHTTPRequestHandler):
                     "mode": "live" if use_live else "demo",
                     "run_kind": run_kind,
                     "fleet_id": fleet_id,
+                    "fleet_scope": assess_scope,
                     "out_dir": str(out_dir),
                     "report_path": str(out_dir / "report.html"),
                     "public_key_path": str(pub_path),
@@ -3058,7 +3929,11 @@ class _ControlPlaneHandler(BaseHTTPRequestHandler):
                 )
                 return
 
-            bundle = _load_comparison_bundle(compare_dir, self.server.workdir)
+            bundle = _load_comparison_bundle(
+                compare_dir,
+                self.server.workdir,
+                expected_hosts=self.server.expected_hosts,
+            )
             if bundle is None:
                 self._send_json(
                     HTTPStatus.INTERNAL_SERVER_ERROR,
@@ -3074,6 +3949,7 @@ class _ControlPlaneHandler(BaseHTTPRequestHandler):
                 self.server.workdir,
                 self.server.mssp_label,
                 self.server.client_label,
+                expected_hosts=self.server.expected_hosts,
             )
             active = ws.get("active_run")
             if active and active.get("primary_receipt_path"):
@@ -3194,9 +4070,16 @@ def create_control_plane_server(
     client: str | None = None,
     mssp: str | None = None,
     quiet: bool = True,
+    expected_hosts: int | None = None,
 ) -> ControlPlaneServer:
     """Create a localhost-only ephemeral-port ControlPlaneServer instance."""
-    return ControlPlaneServer(workdir=workdir, client=client, mssp=mssp, quiet=quiet)
+    return ControlPlaneServer(
+        workdir=workdir,
+        client=client,
+        mssp=mssp,
+        quiet=quiet,
+        expected_hosts=expected_hosts,
+    )
 
 
 def launch_web_gui(
