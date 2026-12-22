@@ -55,7 +55,7 @@ class MitreTechnique(Mapping[str, str]):
 
 @dataclass(frozen=True)
 class CheckMapping(Mapping[str, Any]):
-    """Immutable MITRE ATT&CK + PCI-DSS v4.0.1 + SOC 2 + ELI5 mapping entry for a single Verimetry check."""
+    """Immutable MITRE ATT&CK + PCI-DSS v4.0.1 + SOC 2 + ELI5 + How-It-Works mapping entry for a single Verimetry check."""
 
     tactic: str
     techniques: tuple[MitreTechnique, ...]
@@ -64,6 +64,7 @@ class CheckMapping(Mapping[str, Any]):
     eli5_title: str = ""
     eli5_risk: str = ""
     exec_summary: str = ""
+    how_it_works: Mapping[str, str] = MappingProxyType({})
 
     def __post_init__(self) -> None:
         if not isinstance(self.tactic, str) or not self.tactic.strip():
@@ -90,6 +91,8 @@ class CheckMapping(Mapping[str, Any]):
             return self.eli5_risk
         if key == "exec_summary":
             return self.exec_summary
+        if key == "how_it_works":
+            return self.how_it_works
         raise KeyError(key)
 
     def __iter__(self) -> Iterator[str]:
@@ -100,9 +103,10 @@ class CheckMapping(Mapping[str, Any]):
         yield "eli5_title"
         yield "eli5_risk"
         yield "exec_summary"
+        yield "how_it_works"
 
     def __len__(self) -> int:
-        return 7
+        return 8
 
     @property
     def technique_ids(self) -> tuple[str, ...]:
@@ -257,6 +261,99 @@ ELI5_CHECK_DESCRIPTIONS: Mapping[str, Mapping[str, str]] = MappingProxyType(
     {cid: MappingProxyType(dict(desc)) for cid, desc in _RAW_ELI5_CHECK_DESCRIPTIONS.items()}
 )
 
+HOW_IT_WORKS_STEP_KEYS: tuple[str, ...] = ("gate", "policy", "signal", "verdict")
+
+_RAW_HOW_IT_WORKS_STEPS: dict[str, dict[str, str]] = {
+    "WIN-4688-CANARY": {
+        "gate": "Confirm the runner has permission to read the Security Event Log; if not, stop and return INCONCLUSIVE.",
+        "policy": "Query the Windows Audit Policy for Process Creation (Event ID 4688) and command-line logging settings.",
+        "signal": "Launch a harmless, read-only test process and search the Security log for its matching 4688 record.",
+        "verdict": "PASS if the 4688 event is recorded; FAIL if the audit policy is off or the canary event is missing.",
+    },
+    "WIN-ETW-INTEGRITY": {
+        "gate": "Confirm elevated rights to inspect active ETW trace sessions; otherwise return INCONCLUSIVE.",
+        "policy": "Enumerate Windows Event Tracing (ETW) sessions and security-relevant provider subscriptions via read-only APIs.",
+        "signal": "Verify that expected security providers are actively bound and emitting telemetry without being stopped or muted.",
+        "verdict": "PASS if core ETW sessions are active and subscribed; FAIL if sessions are stopped, disabled, or missing providers.",
+    },
+    "WIN-KERNEL-PPL-HVCI": {
+        "gate": "Confirm administrative read access to OS protection and Code Integrity status; otherwise return INCONCLUSIVE.",
+        "policy": "Inspect Virtualization-Based Security (VBS), HVCI, and LSASS Protected Process Light (PPL) registry/OS configuration.",
+        "signal": "Cross-check running state against configured policy to detect if protections are declared on paper but inactive.",
+        "verdict": "PASS if protections are both configured and running; FAIL if disabled, bypassed, or missing enforcement.",
+    },
+    "WIN-XPROC-HANDLE": {
+        "gate": "Confirm permission to read process-access telemetry and audit configuration; otherwise return INCONCLUSIVE.",
+        "policy": "Query Windows audit settings and available process-access logging channels (e.g., handle/injection monitoring).",
+        "signal": "Check whether cross-process memory handle events are actively captured by the host's telemetry stack.",
+        "verdict": "PASS if cross-process visibility is enabled and recording; FAIL if the monitoring channel is off or unconfigured.",
+    },
+    "WIN-LSA-SSP-AUDIT": {
+        "gate": "Confirm administrative rights to read LSA authentication package configuration and logs; otherwise return INCONCLUSIVE.",
+        "policy": "Read Security Support Provider (SSP) and LSA registry keys plus related authentication audit settings.",
+        "signal": "Compare active SSP/authentication entries against expected defaults and confirm changes are logged.",
+        "verdict": "PASS if SSP logging is intact with no unmonitored gaps; FAIL if auditing is disabled or unexpected entries go unlogged.",
+    },
+    "WIN-CMDLINE-WMI": {
+        "gate": "Confirm permission to query audit policy, PowerShell/command-line logging, and WMI event channels; otherwise return INCONCLUSIVE.",
+        "policy": "Inspect command-line inclusion in 4688 logs and WMI-Activity operational log enablement.",
+        "signal": "Verify that both command arguments and remote-management activity are configured to write to Windows logs.",
+        "verdict": "PASS if command-line and WMI logging are active; FAIL if disabled or configured without arguments.",
+    },
+    "WIN-ASSURANCE-COMPARE": {
+        "gate": "Confirm both a valid baseline receipt and a current receipt exist and pass signature checks; otherwise return INCONCLUSIVE.",
+        "policy": "Load the signed baseline and post-change Verimetry receipts using read-only canonical JSON parsing.",
+        "signal": "Diff every check verdict between time t0 and time t1 to detect silent drift or newly closed gaps.",
+        "verdict": "PASS if no previously clean check regressed; FAIL if any check flipped from PASS to FAIL/INCONCLUSIVE after changes.",
+    },
+    "WIN-T1685-001-EDR-MINIFILTER": {
+        "gate": "Confirm administrative rights to enumerate loaded filesystem minifilter drivers; otherwise return INCONCLUSIVE.",
+        "policy": "Query registered filesystem minifilter drivers and their altitudes via read-only Windows APIs.",
+        "signal": "Verify that expected security/AV filter instances are present, attached, and running at their expected altitude.",
+        "verdict": "PASS if expected security filters are attached and active; FAIL if missing, detached, or altered.",
+    },
+    "WIN-T1685-002-CLOUD-LOG": {
+        "gate": "Confirm permission to read local cloud/forwarding agent configuration and log status; otherwise return INCONCLUSIVE.",
+        "policy": "Inspect Windows Event Forwarding, cloud telemetry connectors, or configured agent service states (read-only).",
+        "signal": "Check that the forwarding/cloud logging service is running and actively queuing or shipping events.",
+        "verdict": "PASS if cloud log forwarding is active; FAIL if stopped, disabled, or misconfigured.",
+    },
+    "WIN-T1685-003-ETW-SYSCALL": {
+        "gate": "Confirm elevated rights to query deep ETW/kernel-event provider state; otherwise return INCONCLUSIVE.",
+        "policy": "Inspect read-only configuration and active state of syscall-level ETW providers.",
+        "signal": "Verify the telemetry pipeline has not been suppressed, unhooked, or filtered out of active trace sessions.",
+        "verdict": "PASS if deep telemetry providers are active; FAIL if suppressed, missing, or disabled.",
+    },
+    "WIN-T1685-004-FIREWALL-WFP": {
+        "gate": "Confirm permission to read Windows Firewall profiles and WFP logging configuration; otherwise return INCONCLUSIVE.",
+        "policy": "Query Domain, Private, and Public firewall profile states plus Windows Filtering Platform (WFP) audit settings.",
+        "signal": "Verify that firewall enforcement and connection logging are enabled without silent profile gaps.",
+        "verdict": "PASS if firewall profiles and logging are enabled; FAIL if any profile or required WFP log is disabled.",
+    },
+    "WIN-T1685-005-USN-EVTX": {
+        "gate": "Confirm permission to read Security/System event logs and USN journal metadata; otherwise return INCONCLUSIVE.",
+        "policy": "Inspect event log clearing indicators (e.g., Event ID 1102 / 104) and journal continuity settings.",
+        "signal": "Check for recent log-wipe markers, abrupt timestamp gaps, or disabled event log retention.",
+        "verdict": "PASS if logs show intact continuity with no wipe indicators; FAIL if logs were cleared or disabled.",
+    },
+    "WIN-T1685-006-VBS-VTL1-BCD": {
+        "gate": "Confirm administrative rights to read Boot Configuration Data (BCD) and VBS settings; otherwise return INCONCLUSIVE.",
+        "policy": "Read boot-time VBS/VTL1 flags (e.g., hypervisorlaunchtype, VBS registry state) via read-only queries.",
+        "signal": "Verify boot parameters have not been downgraded to disable hardware-backed isolation on the next reboot.",
+        "verdict": "PASS if VBS/VTL1 boot protections remain enforced; FAIL if downgraded or scheduled to disable.",
+    },
+    "WIN-T1685-007-SAFEBOOT-BCD": {
+        "gate": "Confirm administrative rights to read Boot Configuration Data (BCD); otherwise return INCONCLUSIVE.",
+        "policy": "Inspect BCD boot options for unexpected `safeboot` flags via read-only queries.",
+        "signal": "Confirm the host is not staged to reboot into Safe Mode where most monitoring and EDR services stay asleep.",
+        "verdict": "PASS if normal boot is configured with no unexpected Safe Mode flag; FAIL if Safe Mode boot is unexpectedly armed.",
+    },
+}
+
+HOW_IT_WORKS_STEPS: Mapping[str, Mapping[str, str]] = MappingProxyType(
+    {cid: MappingProxyType(dict(steps)) for cid, steps in _RAW_HOW_IT_WORKS_STEPS.items()}
+)
+
 
 def _make_check_mapping(
     check_id: str,
@@ -267,6 +364,7 @@ def _make_check_mapping(
     soc2_refs: tuple[str, ...],
 ) -> CheckMapping:
     eli5 = ELI5_CHECK_DESCRIPTIONS[check_id]
+    hiw = HOW_IT_WORKS_STEPS[check_id]
     return CheckMapping(
         tactic=tactic,
         techniques=techniques,
@@ -275,6 +373,7 @@ def _make_check_mapping(
         eli5_title=eli5["eli5_title"],
         eli5_risk=eli5["eli5_risk"],
         exec_summary=eli5["exec_summary"],
+        how_it_works=hiw,
     )
 
 

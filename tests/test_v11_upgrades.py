@@ -12,11 +12,13 @@ from types import MappingProxyType
 
 import pytest
 
-from verimetry import cli, gui_server
+from verimetry import cli, gui_server, t1685_live, windows
 from verimetry.core import TEST_SPECS, WINDOWS_INTERNALS_CHECK_IDS, make_receipt
 from verimetry.mappings import (
     CHECK_MAPPINGS,
     ELI5_CHECK_DESCRIPTIONS,
+    HOW_IT_WORKS_STEP_KEYS,
+    HOW_IT_WORKS_STEPS,
     mitre_attack_url,
 )
 from verimetry.receipts import init_keys, sign, verify
@@ -577,4 +579,148 @@ def test_persona_audit_five_ui_copy_polish_upgrades():
     assert "Fixed &middot; Improved since last check" in res["transFixed"]
     assert res["msspStd"] == "Limited Mode (Admin Required)"
     assert res["msspAdm"] == "Full System Verification"
+
+
+# ---------------------------------------------------------------------------
+# 6. "How This Check Works (A -> B -> C -> D)" Registry & MSSP Latency Timer
+# ---------------------------------------------------------------------------
+
+
+def test_every_check_mapping_has_immutable_how_it_works_steps():
+    """Every check in CHECK_MAPPINGS must have all 4 immutable HOW_IT_WORKS_STEPS keys (gate, policy, signal, verdict)."""
+    assert isinstance(HOW_IT_WORKS_STEPS, MappingProxyType)
+    assert HOW_IT_WORKS_STEP_KEYS == ("gate", "policy", "signal", "verdict")
+    assert len(CHECK_MAPPINGS) == 14
+    assert set(CHECK_MAPPINGS.keys()) == set(HOW_IT_WORKS_STEPS.keys())
+
+    for cid, mapping in CHECK_MAPPINGS.items():
+        steps = HOW_IT_WORKS_STEPS[cid]
+        assert isinstance(steps, MappingProxyType), f"{cid} inner HOW_IT_WORKS_STEPS dict must be immutable"
+        assert tuple(steps.keys()) == ("gate", "policy", "signal", "verdict"), cid
+        assert mapping.how_it_works == steps
+        assert mapping["how_it_works"] == steps
+        for step_key in ("gate", "policy", "signal", "verdict"):
+            val = steps[step_key]
+            assert isinstance(val, str) and val.strip(), f"{cid}.{step_key} must be non-empty"
+
+    with pytest.raises(TypeError):
+        HOW_IT_WORKS_STEPS["NEW"] = {}  # type: ignore[index]
+    with pytest.raises(TypeError):
+        HOW_IT_WORKS_STEPS["WIN-ETW-INTEGRITY"]["gate"] = "mutated"  # type: ignore[index]
+
+
+def test_how_it_works_drawer_strip_and_mssp_only_collector_latency(tmp_path, monkeypatch):
+    """Verify A->B->C->D strip in both drawers, per-collector integer ms timer, and MSSP-only latency logging."""
+    # 1. Live collector dispatcher records integer collector_duration_ms (even when a collector raises)
+    monkeypatch.setattr(windows, "_require_windows", lambda: None)
+    monkeypatch.setattr(windows, "run_etw_integrity", lambda window_seconds=4: (_ for _ in ()).throw(PermissionError("denied")))
+    monkeypatch.setattr(windows, "run_kernel_ppl_hvci", lambda: {"mode": "live-windows", "device_guard_status": "query_error"})
+    monkeypatch.setattr(windows, "run_xproc_handle", lambda window_seconds=4: {"mode": "live-windows", "canary_completed": False})
+    monkeypatch.setattr(windows, "run_lsa_ssp_audit", lambda: {"mode": "live-windows", "registry_query_status": "query_error"})
+    monkeypatch.setattr(windows, "run_cmdline_wmi", lambda window_seconds=4: {"mode": "live-windows", "canary_completed": False})
+    monkeypatch.setattr(t1685_live, "collect_t1685_001_edr_minifilter", lambda: {"mode": "live-windows", "fltmc_query_status": "missing_provider"})
+    monkeypatch.setattr(t1685_live, "collect_t1685_006_vbs_vtl1_bcd", lambda: {"mode": "live-windows", "device_guard_status": "query_error"})
+    monkeypatch.setattr(t1685_live, "collect_t1685_007_safeboot_bcd", lambda: {"mode": "live-windows", "bcd_query_status": "query_error"})
+
+    timed_results = windows.run_all_internals_checks(window_seconds=1)
+    assert len(timed_results) == 8
+    for _slug, _tid, obs in timed_results:
+        assert isinstance(obs["collector_duration_ms"], int)
+        assert not isinstance(obs["collector_duration_ms"], bool)
+        assert obs["collector_duration_ms"] >= 0
+
+    # Timestamp fallback helper handles legacy observations without collector_duration_ms
+    assert (
+        gui_server._extract_collector_duration_ms(
+            {
+                "start_time": "2026-12-21T10:00:00+00:00",
+                "end_time": "2026-12-21T10:00:04.250000+00:00",
+            }
+        )
+        == 4250
+    )
+
+    # 2. Control Plane /api/assess returns how_it_works + integer collector_duration_ms on every check
+    srv = gui_server.create_control_plane_server(workdir=tmp_path, quiet=True)
+    srv.start_background()
+    try:
+        st, _h, raw_assess = _http_req(
+            srv.port,
+            "POST",
+            "/api/assess",
+            body={"mode": "demo", "target_slot": "baseline"},
+            headers={"X-Verimetry-Token": srv.token},
+        )
+        assert st == 200
+        assess = json.loads(raw_assess)
+        pub_path = Path(assess["public_key_path"])
+        for chk in assess["checks"]:
+            tid = chk["test_id"]
+            assert chk["how_it_works"] == dict(HOW_IT_WORKS_STEPS[tid])
+            assert isinstance(chk["collector_duration_ms"], int)
+            assert chk["collector_duration_ms"] >= 0
+            pack = json.loads(Path(chk["receipt_path"]).read_text(encoding="utf-8"))
+            ok, why = verify(pack, pub_path)
+            assert ok, why
+    finally:
+        srv.stop()
+
+    # 3. Verify drawer JS renders A->B->C->D in both views and logs collector timer ONLY in MSSP Command drawer
+    html = gui_server.render_control_plane_html("tok-hiw", "SecValMSSP", "Acme Corp")
+    script_m = re.search(r"<script[^>]*>(.*?)</script>", html, re.DOTALL)
+    assert script_m is not None
+    js_src = script_m.group(1)
+
+    mssp_fn = js_src[js_src.index("function renderChecksAndCrosswalk(") : js_src.index("function renderCustomerPortal(")]
+    cust_fn = js_src[js_src.index("function renderCustomerPortal(") : js_src.index("function populateTamperSelect(")]
+
+    # Both drawers render howItWorksHtml(chk) above raw technical evidence and hash
+    assert "howItWorksHtml(chk)" in mssp_fn
+    assert "howItWorksHtml(chk)" in cust_fn
+    assert cust_fn.index("howItWorksHtml(chk)") < cust_fn.index("raw-evidence-details")
+    assert cust_fn.index("howItWorksHtml(chk)") < cust_fn.index("Signed Receipt SHA-256")
+    assert mssp_fn.index("hiwBox") < mssp_fn.index("SHA-256:")
+
+    # Collector execution timer is rendered strictly in MSSP drawer and stripped from Customer raw evidence
+    assert "collectorLatencyHtml(chk.collector_duration_ms)" in mssp_fn
+    assert "collectorLatencyHtml" not in cust_fn
+    assert "delete obsCopy.collector_duration_ms" in cust_fn
+
+    pure_helpers = js_src[js_src.index("function esc(") : js_src.index("function setStatus(")]
+    probe = (
+        "const MITRE_ID_RE = /^T\\d{4}(\\.\\d{3})?$/i;\n"
+        + pure_helpers
+        + """
+        const hiw = howItWorksHtml({
+          how_it_works: {
+            gate: "Gate step <A>",
+            policy: "Policy step",
+            signal: "Signal step",
+            verdict: "Verdict step"
+          }
+        });
+        const fastTimer = collectorLatencyHtml(412);
+        const slowTimer = collectorLatencyHtml(4185);
+        console.log(JSON.stringify({ hiw, fastTimer, slowTimer }));
+        """
+    )
+    proc = subprocess.run(
+        ["node", "-e", probe],
+        text=True,
+        encoding="utf-8",
+        capture_output=True,
+        check=True,
+    )
+    out = json.loads(proc.stdout)
+    assert "How This Check Works (Read-Only &middot; User-Mode)" in out["hiw"]
+    assert "A &rarr; B &rarr; C &rarr; D" in out["hiw"]
+    assert "Gate step &lt;A&gt;" in out["hiw"]
+    assert "Policy step" in out["hiw"]
+    assert "Signal step" in out["hiw"]
+    assert "Verdict step" in out["hiw"]
+    assert "Collector Execution Timer: 412 ms" in out["fastTimer"]
+    assert "slow" not in out["fastTimer"]
+    assert "Collector Execution Timer: 4185 ms" in out["slowTimer"]
+    assert "latency-pill mono slow" in out["slowTimer"]
+
 

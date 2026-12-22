@@ -1588,6 +1588,7 @@ def run_all_internals_checks(window_seconds=4, selected=None):
             raise ValueError(f"No matching checks for: {', '.join(selected)}")
     results = []
     for slug, test_id, fn in runners:
+        t0_ns = time.perf_counter_ns()
         try:
             obs = fn()
         except Exception as exc:  # noqa: BLE001 — isolate single collector failures into INCONCLUSIVE
@@ -1597,5 +1598,8 @@ def run_all_internals_checks(window_seconds=4, selected=None):
                 "collector_error_type": type(exc).__name__,
                 "evidence": {"error_type": type(exc).__name__},
             }
+        elapsed_ms = max(0, int((time.perf_counter_ns() - t0_ns) // 1_000_000))
+        if isinstance(obs, dict) and "collector_duration_ms" not in obs:
+            obs = {**obs, "collector_duration_ms": elapsed_ms}
         results.append((slug, test_id, obs))
     return results
