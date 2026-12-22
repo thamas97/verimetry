@@ -597,6 +597,7 @@ def test_every_check_mapping_has_immutable_how_it_works_steps():
         steps = HOW_IT_WORKS_STEPS[cid]
         assert isinstance(steps, MappingProxyType), f"{cid} inner HOW_IT_WORKS_STEPS dict must be immutable"
         assert tuple(steps.keys()) == ("gate", "policy", "signal", "verdict"), cid
+        assert isinstance(hash(mapping), int), cid
         assert mapping.how_it_works == steps
         assert mapping["how_it_works"] == steps
         for step_key in ("gate", "policy", "signal", "verdict"):

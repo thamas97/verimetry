@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import re
 from types import MappingProxyType
 from typing import Any
@@ -64,7 +64,7 @@ class CheckMapping(Mapping[str, Any]):
     eli5_title: str = ""
     eli5_risk: str = ""
     exec_summary: str = ""
-    how_it_works: Mapping[str, str] = MappingProxyType({})
+    how_it_works: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}), hash=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.tactic, str) or not self.tactic.strip():
