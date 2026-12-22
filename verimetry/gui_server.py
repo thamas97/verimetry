@@ -24,6 +24,7 @@ import secrets
 import sys
 import threading
 import webbrowser
+from datetime import datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -51,6 +52,7 @@ from .mappings import (
     COMPARISON_DRIFT_CONTEXT,
     COMPLIANCE_SCOPE_NOTE,
     ELI5_CHECK_DESCRIPTIONS,
+    HOW_IT_WORKS_STEPS,
     MITRE_TECHNIQUE_ID_RE,
     compact_compliance_pills,
     mitre_attack_url,
@@ -316,8 +318,45 @@ def _eli5_fields_for(test_id: str, fallback_title: str = "", fallback_summary: s
     }
 
 
+def _how_it_works_for(test_id: str) -> dict[str, str]:
+    """Return the 4-step (gate -> policy -> signal -> verdict) plain-English flow for a check ID."""
+    steps = HOW_IT_WORKS_STEPS.get(test_id)
+    if steps is not None:
+        return {
+            "gate": steps["gate"],
+            "policy": steps["policy"],
+            "signal": steps["signal"],
+            "verdict": steps["verdict"],
+        }
+    return {
+        "gate": "Confirm read-only permission to query the target Windows telemetry surface; otherwise return INCONCLUSIVE.",
+        "policy": "Inspect native Windows audit policy, registry, or API configuration without modifying host state.",
+        "signal": "Perform a harmless user-mode observation or canary check against the active telemetry channel.",
+        "verdict": "PASS if expected telemetry is verified active; FAIL if preconditions hold and telemetry is absent.",
+    }
+
+
+def _extract_collector_duration_ms(observation: Mapping[str, Any] | None) -> int | None:
+    """Extract per-collector execution time in integer milliseconds (or derive from start_time/end_time)."""
+    if not isinstance(observation, Mapping):
+        return None
+    raw_ms = observation.get("collector_duration_ms")
+    if isinstance(raw_ms, int) and not isinstance(raw_ms, bool) and raw_ms >= 0:
+        return raw_ms
+    start_raw = observation.get("start_time")
+    end_raw = observation.get("end_time")
+    if isinstance(start_raw, str) and isinstance(end_raw, str) and start_raw and end_raw:
+        try:
+            start_dt = datetime.fromisoformat(start_raw)
+            end_dt = datetime.fromisoformat(end_raw)
+            return max(0, int(round((end_dt - start_dt).total_seconds() * 1000)))
+        except ValueError:
+            return None
+    return None
+
+
 def _enrich_check_item(item: dict[str, Any], public_key_path: str | None = None) -> dict[str, Any]:
-    """Attach ELI5 metadata, MITRE crosswalk & URLs, PCI-DSS / SOC 2 refs, Win32 API info, and remediation guidance."""
+    """Attach ELI5, How-It-Works steps, collector timing, MITRE crosswalk & URLs, PCI-DSS / SOC 2 refs, and remediation."""
     tid = str(item.get("test_id") or "")
     verdict = str(item.get("verdict") or "INCONCLUSIVE").upper()
     rationale = str(item.get("rationale") or "")
@@ -325,6 +364,8 @@ def _enrich_check_item(item: dict[str, Any], public_key_path: str | None = None)
     guidance = CHECK_REMEDIATION_GUIDANCE.get(tid, {})
     playbook = _check_playbook(tid, verdict, rationale)
     eli5 = _eli5_fields_for(tid, fallback_title=str(item.get("title") or tid), fallback_summary=rationale)
+    how_it_works = _how_it_works_for(tid)
+    duration_ms = _extract_collector_duration_ms(item.get("observation"))
 
     comp_refs = list(item.get("compliance_refs") or (mapping.compliance_refs if mapping else ()))
     pci_refs = (
@@ -347,6 +388,8 @@ def _enrich_check_item(item: dict[str, Any], public_key_path: str | None = None)
         "eli5_title": eli5["eli5_title"],
         "eli5_risk": eli5["eli5_risk"],
         "exec_summary": eli5["exec_summary"],
+        "how_it_works": how_it_works,
+        "collector_duration_ms": duration_ms,
         "win32_api": CHECK_WIN32_APIS.get(tid, "Native read-only Windows API / Event Log query"),
         "receipt_sha256": str(item.get("payload_sha256") or ""),
         "pubkey_fingerprint": str(item.get("signer_keyid") or ""),
@@ -439,6 +482,20 @@ def _load_comparison_bundle(
     pub_path = _resolve_receipt_public_key(rec_path, workdir)
     sig_ok, sig_msg = _verify_receipt_file_status(rec_path, pub_path)
     obs = rec.get("observation") or {}
+
+    after_latencies: dict[str, int | None] = {}
+    raw_after_dir = obs.get("after_directory")
+    after_dir = (
+        _resolve_within_workdir(raw_after_dir, workdir)
+        if raw_after_dir
+        else (workdir / "evidence-elevated")
+    )
+    if after_dir is not None and after_dir.exists() and after_dir.is_dir():
+        for raw_chk in load_directory_verdicts(after_dir):
+            after_latencies[str(raw_chk.get("test_id") or "")] = _extract_collector_duration_ms(
+                raw_chk.get("observation")
+            )
+
     raw_transitions = obs.get("transitions") or []
     enriched_transitions: list[dict[str, Any]] = []
     after_checks_like: list[dict[str, Any]] = []
@@ -450,6 +507,8 @@ def _load_comparison_bundle(
         guidance = CHECK_REMEDIATION_GUIDANCE.get(tid, {})
         playbook = _check_playbook(tid, after_v, after_rat)
         eli5 = _eli5_fields_for(tid, fallback_title=str(tr.get("title") or tid), fallback_summary=after_rat)
+        how_it_works = _how_it_works_for(tid)
+        duration_ms = after_latencies.get(tid)
         comp_refs = list(tr.get("compliance_refs") or (mapping.compliance_refs if mapping else ()))
         pci_refs = list(tr.get("pci_dss_refs") or (mapping.pci_dss_refs if mapping else ()))
         soc2_refs = list(tr.get("soc2_refs") or (mapping.soc2_refs if mapping else ()))
@@ -464,6 +523,8 @@ def _load_comparison_bundle(
             "eli5_title": eli5["eli5_title"],
             "eli5_risk": eli5["eli5_risk"],
             "exec_summary": eli5["exec_summary"],
+            "how_it_works": how_it_works,
+            "collector_duration_ms": duration_ms,
             "win32_api": win32_api,
             "mitre_tactic": tactic,
             "mitre_techniques": mitre_techs,
@@ -493,6 +554,8 @@ def _load_comparison_bundle(
                 "eli5_title": eli5["eli5_title"],
                 "eli5_risk": eli5["eli5_risk"],
                 "exec_summary": eli5["exec_summary"],
+                "how_it_works": how_it_works,
+                "collector_duration_ms": duration_ms,
                 "win32_api": win32_api,
                 "verdict": after_v,
                 "before_verdict": str(tr.get("before_verdict") or ""),
@@ -1707,6 +1770,112 @@ a.tag.mitre-link:hover {{
   color: var(--text);
   line-height: 1.5;
 }}
+.how-it-works-box {{
+  padding: 11px 13px;
+  border-radius: 8px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  margin-bottom: 10px;
+}}
+.hiw-head {{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 9px;
+}}
+.hiw-title {{
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--sky);
+}}
+.hiw-flow-pill {{
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-well);
+  border: 1px solid var(--border-strong);
+  color: var(--text-sec);
+}}
+.hiw-grid {{
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 9px;
+}}
+@media (max-width: 960px) {{
+  .hiw-grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
+}}
+@media (max-width: 560px) {{
+  .hiw-grid {{ grid-template-columns: 1fr; }}
+}}
+.hiw-step {{
+  padding: 9px 10px;
+  border-radius: 7px;
+  background: var(--bg-well);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}}
+.hiw-step-hdr {{
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-sec);
+}}
+.hiw-badge {{
+  display: inline-grid;
+  place-items: center;
+  width: 19px;
+  height: 19px;
+  border-radius: 5px;
+  background: var(--sky-soft);
+  border: 1px solid var(--sky-border);
+  color: var(--sky);
+  font-size: 11px;
+  font-weight: 800;
+  flex-shrink: 0;
+}}
+.hiw-step-body {{
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.42;
+}}
+.mssp-surface-bar {{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-bottom: 9px;
+}}
+.latency-pill {{
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  color: var(--text-sec);
+}}
+.latency-pill.slow {{
+  background: var(--inc-soft);
+  border-color: var(--inc-border);
+  color: var(--inc);
+}}
 .tech-meta-grid {{
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
@@ -2664,6 +2833,45 @@ a.tag.mitre-link:hover {{
     return "Scope source: Local Host Inventory \\u00b7 " + offline + " Offline \\u00b7 Point-in-time snapshot";
   }}
 
+  function howItWorksHtml(chk) {{
+    const hiw = chk && chk.how_it_works;
+    if (!hiw || (!hiw.gate && !hiw.policy && !hiw.signal && !hiw.verdict)) return "";
+    const steps = [
+      {{ code: "A", label: "Gate", text: hiw.gate || "" }},
+      {{ code: "B", label: "Policy & API", text: hiw.policy || "" }},
+      {{ code: "C", label: "Signal", text: hiw.signal || "" }},
+      {{ code: "D", label: "Verdict Rule", text: hiw.verdict || "" }},
+    ];
+    const cards = steps.map(function(s) {{
+      return (
+        '<div class="hiw-step">' +
+          '<div class="hiw-step-hdr"><span class="hiw-badge mono">' + s.code + '</span><span>' + esc(s.label) + '</span></div>' +
+          '<div class="hiw-step-body">' + esc(s.text) + '</div>' +
+        '</div>'
+      );
+    }}).join("");
+    return (
+      '<div class="how-it-works-box" aria-label="How This Check Works">' +
+        '<div class="hiw-head">' +
+          '<span class="hiw-title">How This Check Works (Read-Only &middot; User-Mode)</span>' +
+          '<span class="hiw-flow-pill mono">A &rarr; B &rarr; C &rarr; D</span>' +
+        '</div>' +
+        '<div class="hiw-grid">' + cards + '</div>' +
+      '</div>'
+    );
+  }}
+
+  function collectorLatencyHtml(ms) {{
+    const hasMs = typeof ms === "number" && Number.isFinite(ms) && ms >= 0;
+    const valText = hasMs ? (Math.round(ms) + " ms") : "n/a";
+    const slowCls = (hasMs && ms >= 2500) ? " slow" : "";
+    return (
+      '<span class="latency-pill mono' + slowCls + '" title="Per-collector wall-clock execution timer (MSSP diagnostic)">' +
+        'Collector Execution Timer: ' + esc(valText) +
+      '</span>'
+    );
+  }}
+
   function setStatus(msg, kind) {{
     const el = document.getElementById("runner-status");
     if (!el) return;
@@ -3103,9 +3311,12 @@ a.tag.mitre-link:hover {{
         const execBox = chk.exec_summary
           ? '<div class="exec-summary-box"><div class="exec-summary-lbl">Executive Summary</div><div class="exec-summary-text">' + esc(chk.exec_summary) + '</div></div>'
           : '';
-        const apiLine = chk.win32_api
-          ? '<div style="font-size:11.5px;color:var(--text-muted);margin-bottom:8px"><b>Win32 / OS Surface:</b> <span class="mono">' + esc(chk.win32_api) + '</span></div>'
-          : '';
+        const hiwBox = howItWorksHtml(chk);
+        const surfaceBar =
+          '<div class="mssp-surface-bar">' +
+            '<div>' + (chk.win32_api ? ('<b>Win32 / OS Surface:</b> <span class="mono">' + esc(chk.win32_api) + '</span>') : '') + '</div>' +
+            collectorLatencyHtml(chk.collector_duration_ms) +
+          '</div>';
         const bindBtn = chk.receipt_path
           ? '<button type="button" class="btn-sm" data-bind-idx="' + String(idx) + '">Verify Receipt in Match Seal</button>'
           : '';
@@ -3113,7 +3324,8 @@ a.tag.mitre-link:hover {{
         checkRows.push(
           '<tr class="drawer-row"><td colspan="6">' +
             execBox +
-            apiLine +
+            hiwBox +
+            surfaceBar +
             drawerBody +
             '<div style="margin-top:9px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;color:var(--text-dim)">' +
               '<span class="mono">Reason Codes: ' + esc((chk.reason_codes || []).join(", ") || "none") + ' &middot; SHA-256: ' + esc(shortHash(chk.receipt_sha256, 20)) + '</span>' +
@@ -3242,9 +3454,10 @@ a.tag.mitre-link:hover {{
 
       if (isOpen) {{
         const rem = chk.remediation || {{}};
-        const obsObj = chk.observation || {{}};
+        const obsCopy = Object.assign({{}}, chk.observation || {{}});
+        delete obsCopy.collector_duration_ms;
         let rawEvidenceText = "";
-        try {{ rawEvidenceText = JSON.stringify(obsObj, null, 2); }} catch (e) {{ rawEvidenceText = String(obsObj); }}
+        try {{ rawEvidenceText = JSON.stringify(obsCopy, null, 2); }} catch (e) {{ rawEvidenceText = String(obsCopy); }}
         const remNote = v === "INCONCLUSIVE"
           ? (rem.why_inconclusive || chk.rationale)
           : (v === "FAIL" ? ((rem.gpo_path ? (rem.gpo_path + " \\u00b7 ") : "") + (rem.cmd || chk.rationale)) : (rem.blocker || chk.rationale));
@@ -3258,6 +3471,7 @@ a.tag.mitre-link:hover {{
               '<div class="exec-summary-lbl">Executive Summary</div>' +
               '<div class="exec-summary-text">' + esc(chk.exec_summary || (chk.customer_summary && chk.customer_summary.body) || chk.rationale) + '</div>' +
             '</div>' +
+            howItWorksHtml(chk) +
             '<div class="tech-meta-grid">' +
               '<div><div class="kv-lbl">Technical Check ID</div><div class="kv-val mono">' + esc(chk.test_id) + (chk.rule_version ? (' (' + esc(chk.rule_version) + ')') : '') + '</div></div>' +
               '<div><div class="kv-lbl">Win32 API / OS Telemetry Queried</div><div class="kv-val mono">' + esc(chk.win32_api || "Read-only Windows telemetry query") + '</div></div>' +

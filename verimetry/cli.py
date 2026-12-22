@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import json
 import platform
 from pathlib import Path
+import time
 from .core import (
     make_receipt,
     compute_host_fingerprint,
@@ -23,6 +24,15 @@ from .compare import build_comparison_receipt
 def save_json(path, value):
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     Path(path).write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def _timed_observation(fn):
+    t0_ns = time.perf_counter_ns()
+    obs = fn()
+    elapsed_ms = max(0, int((time.perf_counter_ns() - t0_ns) // 1_000_000))
+    if isinstance(obs, dict) and "collector_duration_ms" not in obs:
+        return {**obs, "collector_duration_ms": elapsed_ms}
+    return obs
 
 
 def generate(out, key, live=False, window=4, checks=None, suite="classic", persona="both", nonce=None, client=None):
@@ -85,7 +95,7 @@ def generate(out, key, live=False, window=4, checks=None, suite="classic", perso
                 TEST_SPECS[tid]["slug"],
                 make_receipt(
                     f"Simulated Host ({TEST_SPECS[tid]['mitre_attack']})",
-                    internals_observation(tid, out_state),
+                    _timed_observation(lambda t=tid, s=out_state: internals_observation(t, s)),
                     "synthetic",
                     test_id=tid,
                     host_fingerprint_sha256=synth_fp,
@@ -103,7 +113,7 @@ def generate(out, key, live=False, window=4, checks=None, suite="classic", perso
                 TEST_SPECS[tid]["slug"],
                 make_receipt(
                     f"Simulated Host ({TEST_SPECS[tid]['mitre_attack']})",
-                    internals_observation(tid, out_state),
+                    _timed_observation(lambda t=tid, s=out_state: internals_observation(t, s)),
                     "synthetic",
                     test_id=tid,
                     host_fingerprint_sha256=synth_fp,
@@ -119,7 +129,7 @@ def generate(out, key, live=False, window=4, checks=None, suite="classic", perso
                 name,
                 make_receipt(
                     f"Environment {name}",
-                    scenario_observation(name),
+                    _timed_observation(lambda n=name: scenario_observation(n)),
                     "synthetic",
                     challenge_nonce=nonce,
                     client=client,
